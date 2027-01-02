@@ -8,6 +8,7 @@ use crate::agents::ClientFileProblemItem;
 use crate::answers::{NotFormattedItem, NotShownItem, SearchProblemItem};
 use crate::cookies::{CookieProblemItem, KeptProblemItem};
 use crate::curl::NotCurlItem;
+use crate::documentation::NoPictureItem;
 use crate::environments::{NotInEnvironmentItem, SecretProblemItem};
 use crate::folders::FolderProblemItem;
 use crate::history::HistoryProblemItem;
@@ -23,7 +24,7 @@ use crate::tables::NoTableItem;
 pub type CmdResult<T> = Result<T, CommandError>;
 
 /// Why a command failed. `kind` tells the variants apart on the wire.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type, thiserror::Error)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum CommandError {
     /// The command panicked: a bug. The page shows it as an internal error, and the app goes on
@@ -164,6 +165,12 @@ pub enum CommandError {
     /// The answer's picture cannot be drawn. It can still be saved.
     #[error("the picture is not shown: {problem:?}")]
     NotShown { problem: NotShownItem },
+    /// The picture of a documentation: why.
+    #[error("the picture is not shown: {problem:?}")]
+    NoPicture { problem: NoPictureItem },
+    /// The system did not open a page in the person's browser.
+    #[error("the page was not opened: {detail}")]
+    PageNotOpened { detail: String },
     /// The body could not be read from where it is kept: what the system said.
     #[error("the answer could not be read: {detail}")]
     NotRead { detail: String },

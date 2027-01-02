@@ -8,9 +8,11 @@
 
 mod agents;
 mod answers;
+mod browser;
 mod code;
 mod cookies;
 mod curl;
+mod documentation;
 mod drawings;
 mod environment_copies;
 mod environments;
@@ -150,6 +152,12 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             curl::copy_as_curl,
             code::copy_as_code,
             k6::copy_as_k6,
+            documentation::read_documentation,
+            documentation::read_documentation_picture,
+            documentation::ask_for_documentation_picture,
+            documentation::open_documentation_link,
+            documentation::read_folder_documentation,
+            documentation::save_folder_documentation,
             written::lay_out_body,
             written::wrong_json,
             postman::choose_postman_files,

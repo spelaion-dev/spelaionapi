@@ -362,6 +362,18 @@ export const commands = {
 	 *  `times` times, for `seconds` at most, to where `environment` says.
 	 */
 	copyAsK6: (folder: string, times: number, seconds: number, environment: string | null) => typedError<ScriptItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("copy_as_k6", { folder, times, seconds, environment })),
+	/**  What the Markdown `text` says. Nothing that it names is asked for. */
+	readDocumentation: (text: string) => typedError<DocumentationItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("read_documentation", { text })),
+	/**  The picture that the documentation of `folder`, or of a request in it, names `file`. */
+	readDocumentationPicture: (folder: string, file: string) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("read_documentation_picture", { folder, file })),
+	/**  Asks a server for a picture, once: the person pressed its button. */
+	askForDocumentationPicture: (address: string) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("ask_for_documentation_picture", { address })),
+	/**  Opens the page of a link in the person's browser: they pressed it. */
+	openDocumentationLink: (address: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("open_documentation_link", { address })),
+	/**  The documentation of a folder, as it is written. Empty: it has none. */
+	readFolderDocumentation: (folder: string) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("read_folder_documentation", { folder })),
+	/**  Writes it, if the file still says `was`, the one that was read. */
+	saveFolderDocumentation: (folder: string, was: string, now: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("save_folder_documentation", { folder, was, now })),
 	/**  `text` laid out. `variables`: whether a `{{name}}` in it is one. */
 	layOutBody: (text: string, format: FormatItem, variables: boolean) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("lay_out_body", { text, format, variables })),
 	/**  Where `text` stops being JSON; nothing when it is, or when it is empty. */
@@ -953,6 +965,10 @@ error: CommandError_Deserialize; problem: SecretProblemItem_Deserialize } |
 { kind: "notFormatted"; problem: NotFormattedItem } | 
 /**  The answer's picture cannot be drawn. It can still be saved. */
 { kind: "notShown"; problem: NotShownItem } | 
+/**  The picture of a documentation: why. */
+{ kind: "noPicture"; problem: NoPictureItem_Deserialize } | 
+/**  The system did not open a page in the person's browser. */
+{ kind: "pageNotOpened"; detail: string } | 
 /**  The body could not be read from where it is kept: what the system said. */
 { kind: "notRead"; detail: string } | 
 /**  The system refused something of the window: what it said. */
@@ -1072,6 +1088,10 @@ error: CommandError_Serialize; problem: SecretProblemItem_Serialize } |
 { kind: "notFormatted"; problem: NotFormattedItem } | 
 /**  The answer's picture cannot be drawn. It can still be saved. */
 { kind: "notShown"; problem: NotShownItem } | 
+/**  The picture of a documentation: why. */
+{ kind: "noPicture"; problem: NoPictureItem_Serialize } | 
+/**  The system did not open a page in the person's browser. */
+{ kind: "pageNotOpened"; detail: string } | 
 /**  The body could not be read from where it is kept: what the system said. */
 { kind: "notRead"; detail: string } | 
 /**  The system refused something of the window: what it said. */
@@ -1192,6 +1212,50 @@ export type CutItem_Serialize =
 /**  The person stopped it. */
 { kind: "stopped" } | { kind: "failed"; error: SendErrorItem_Serialize };
 
+/**  What a link or a picture names, with the text that is shown of it. */
+export type DocAddressItem = 
+/**  Of a server, whole. */
+{ kind: "web"; text: string } | 
+/**  Maybe a file of the repository, for `read_documentation_picture`. */
+{ kind: "file"; text: string; file: string } | 
+/**  Anything else: it is only shown. */
+{ kind: "other"; text: string };
+
+export type DocBlockItem = DocBlockItem_Serialize | DocBlockItem_Deserialize;
+
+export type DocBlockItem_Deserialize = { kind: "heading"; 
+/**  From 1 to 6. */
+level: number; inside: DocInlineItem[] } | { kind: "paragraph"; inside: DocInlineItem[] } | { kind: "quote"; blocks: DocBlockItem_Deserialize[] } | { kind: "list"; 
+/**  The number of the first one; `null` when they have no numbers. */
+start?: number | null; items: DocBlockItem_Deserialize[][] } | { kind: "code"; text: string } | { kind: "table"; sides: DocSideItem[]; head: DocInlineItem[][]; rows: DocInlineItem[][][] } | { kind: "rule" };
+
+export type DocBlockItem_Serialize = { kind: "heading"; 
+/**  From 1 to 6. */
+level: number; inside: DocInlineItem[] } | { kind: "paragraph"; inside: DocInlineItem[] } | { kind: "quote"; blocks: DocBlockItem_Serialize[] } | { kind: "list"; 
+/**  The number of the first one; `null` when they have no numbers. */
+start: number | null; items: DocBlockItem_Serialize[][] } | { kind: "code"; text: string } | { kind: "table"; sides: DocSideItem[]; head: DocInlineItem[][]; rows: DocInlineItem[][][] } | { kind: "rule" };
+
+export type DocInlineItem = { kind: "text"; text: string } | { kind: "code"; text: string } | { kind: "emphasis"; inside: DocInlineItem[] } | { kind: "strong"; inside: DocInlineItem[] } | { kind: "link"; address: DocAddressItem; inside: DocInlineItem[] } | { kind: "picture"; address: DocAddressItem; 
+/**  What it says instead of it. */
+text: string } | { kind: "lineEnd" };
+
+/**  Where the text of a column goes. */
+export type DocSideItem = "usual" | "left" | "center" | "right";
+
+export type DocumentationItem = DocumentationItem_Serialize | DocumentationItem_Deserialize;
+
+export type DocumentationItem_Deserialize = {
+	blocks: DocBlockItem_Deserialize[],
+	/**  Whether it says more than what is in them. */
+	isCut: boolean,
+};
+
+export type DocumentationItem_Serialize = {
+	blocks: DocBlockItem_Serialize[],
+	/**  Whether it says more than what is in them. */
+	isCut: boolean,
+};
+
 /**  What a tab has, as it is typed. It may hold a secret: it has no `Debug`. */
 export type DraftItem = DraftItem_Serialize | DraftItem_Deserialize;
 
@@ -1273,6 +1337,8 @@ export type EditedItem_Deserialize = {
 	/**  Whether redirects are followed. `null`: what its folder says. */
 	followRedirects?: boolean | null,
 	times: TimesItem_Deserialize,
+	/**  Its documentation, in Markdown. `null`: it has none. */
+	description?: string | null,
 };
 
 /**  What a tab has of a request. It may hold a secret that the person typed: it has no `Debug`. */
@@ -1289,6 +1355,8 @@ export type EditedItem_Serialize = {
 	/**  Whether redirects are followed. `null`: what its folder says. */
 	followRedirects: boolean | null,
 	times: TimesItem_Serialize,
+	/**  Its documentation, in Markdown. `null`: it has none. */
+	description: string | null,
 };
 
 /**  What an environment has for a variable. */
@@ -2030,6 +2098,19 @@ unverified: boolean } |
 to: string; 
 /**  That server is not verified. */
 unverified: boolean };
+
+/**  Why a picture of a documentation is not shown. */
+export type NoPictureItem = NoPictureItem_Serialize | NoPictureItem_Deserialize;
+
+/**  Why a picture of a documentation is not shown. */
+export type NoPictureItem_Deserialize = { kind: "file"; problem: BodyFileProblemItem } | { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string } | { kind: "notWeb" } | 
+/**  The server answered something else. */
+{ kind: "status"; status: number } | { kind: "notSent"; problem: SendProblemItem_Deserialize } | { kind: "tooLong" };
+
+/**  Why a picture of a documentation is not shown. */
+export type NoPictureItem_Serialize = { kind: "file"; problem: BodyFileProblemItem } | { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string } | { kind: "notWeb" } | 
+/**  The server answered something else. */
+{ kind: "status"; status: number } | { kind: "notSent"; problem: SendProblemItem_Serialize } | { kind: "tooLong" };
 
 /**  Why there is no table. */
 export type NoTableItem = 

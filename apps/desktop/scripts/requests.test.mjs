@@ -393,6 +393,7 @@ const file = {
   body: { type: "text", kind: "json", text: "{}", variables: false },
   followRedirects: null,
   times: { connect: null, whole: null },
+  description: null,
 };
 const item = (change = {}, version = 1) => ({ id: "shop/search", name: "Search", version, credentials: [], edited: { ...file, ...change } });
 const open = (change) => shown(NO_TABS, item(change));
@@ -546,6 +547,22 @@ test("what is typed and is no time is never taken for another, nor for none", ()
     assert.equal(tab.times.connect, text, "it stays as it is typed, to be put right");
   }
   for (const text of ["", " ", "1", " 30 ", "4294967295"]) assert.ok(!isNoTime(text), text);
+});
+
+test("the documentation of a tab is its file's until it is written, and comes back with it", () => {
+  const says = "# One\n\nTwo";
+  const tabs = open({ description: says });
+  assert.equal(tabs.tabs[0].description, says);
+  assert.equal(isChanged(tabs.tabs[0]), false);
+  // Nothing of it is sent.
+  assert.ok(!("description" in draftItem(tabs.tabs[0])));
+  const without = type(tabs, () => ({ description: "" }));
+  assert.ok(isChanged(without.tabs[0]));
+  assert.equal(editedItem(without.tabs[0]).description, null);
+  assert.ok(isChanged(type(opened(NO_TABS), () => ({ description: "a" })).tabs[0]), "a new request");
+  const [{ written }] = openTabItems(without, []);
+  const [back] = restored([{ place: { kind: "saved", opened: item({ description: says }) }, active: true, pinned: false, written, missing: [] }]).tabs;
+  assert.deepEqual([back.description, isChanged(back)], ["", true]);
 });
 
 test("the times that are written in a tab come back with it", () => {

@@ -15,6 +15,7 @@
 | **Options** | Redirects, and how long it may take |
 | **Variables** | What each `{{name}}` is worth in the environment that is chosen |
 | **Preview** | All that would be sent |
+| **Documentation** | What it is for, in your words |
 
 In a list of rows, untick one to leave it out without losing it. **Text** shows the rows as text, to paste
 or change many at once.
@@ -30,6 +31,20 @@ and reads no secret: where one goes, it has its name.
   <source media="(prefers-color-scheme: dark)" srcset="images/preview-dark.png">
   <img alt="What a request would send: its address and each header with where it comes from" src="images/preview-light.png">
 </picture>
+
+## Its documentation
+**Documentation** is a text about the request, for who uses it after you. **Write** it in Markdown, with
+titles, lists, tables and code, and **Read** shows it as a page. It is saved in the file of the request, as
+its `description`, and is not sent. What an import brings as a description is here too.
+
+A folder and a collection have theirs: **Documentation**, in their menu in the tree.
+
+- A link shows its whole address, and opens it in your browser.
+- A picture of the collection is shown: a PNG, JPEG, GIF or WebP, named from the folder, as
+  `../pictures/order-states.png`.
+- A picture of a server is not asked for, so nobody knows that you read it. **Show this time** asks for
+  it once.
+- HTML is shown as text.
 
 ## Saving
 **Save the request** (`Ctrl+S`) writes a text file, in a collection and, if you want, in folders inside it.

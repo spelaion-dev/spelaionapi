@@ -24,7 +24,7 @@ change data in production. An environment is copied without its secrets unless y
 several are seen side by side to find the variable that one lacks. Variables and headers are completed while they are written, and a body can be laid out and says where its JSON is wrong. An environment can go through a network profile of yours, its proxy and its
 SSH servers, made in the app or in SpelaionDB or SpelaionSSH. Any other request goes by the proxy of the system, by one of your own or by none, and each
 response says which way it went. A request says who sends it, or its folder does: a user and a password, a
-token, an API key or the signature that AWS asks for. How long it may take is said in the same way. Redirects are followed, unless they are turned off, and take no credential to
+token, an API key or the signature that AWS asks for. How long it may take is said in the same way. Its documentation, and that of its folders, is written beside it in Markdown, with tables and pictures. Redirects are followed, unless they are turned off, and take no credential to
 another server; each environment has its own cookies, until the app closes or, if you choose it, kept
 encrypted on your computer. What was sent stays in a history on that computer, without its secrets, and opens
 again in a tab. `spelaionapi check` looks at the `.spelaion/` that a team shares, in its CI: it

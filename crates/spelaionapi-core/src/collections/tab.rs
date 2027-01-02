@@ -126,6 +126,16 @@ impl Times {
     }
 }
 
+/// `request` with that documentation instead of its own. An empty one is none, unless its file says
+/// the same. It is apart from `Edited` as `Times` is: nothing of it is sent.
+pub fn described(mut request: Request, description: Option<String>) -> Request {
+    let is_none = |text: &Option<String>| text.as_ref().is_none_or(String::is_empty);
+    if !(is_none(&description) && is_none(&request.description)) {
+        request.description = description.filter(|text| !text.is_empty());
+    }
+    request
+}
+
 /// With no value again, when `was` has a row of that name with none.
 fn keep_none(row: &mut Row, was: &[Row]) {
     let has_none = |one: &Row| one.name == row.name && one.value.is_none();

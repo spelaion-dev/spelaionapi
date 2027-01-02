@@ -16,7 +16,7 @@ use crate::folders::{Reviews, folders, trusted};
 use crate::problems::FileProblemItem;
 
 /// Why a request is not in the script.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum NotWrittenItem {
     DoesNotLoad {
@@ -36,7 +36,7 @@ pub enum NotWrittenItem {
     GraphQl,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LeftOutOfScriptItem {
     /// Where it is, from the folder that is copied: `Orders / Search`.
@@ -61,7 +61,7 @@ impl From<NotInScript> for NotInScriptItem {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ScriptItem {
     /// Empty when no request can be in it.

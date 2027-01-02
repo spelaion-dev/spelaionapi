@@ -15,7 +15,7 @@ use specta::Type;
 use spelaionapi_core::auto_save::{self, AutoSaved};
 use spelaionapi_core::collections::{
     ApiKeyPlace, Auth, Body, Content, Defaults, Edited, Folder, GraphQl, GraphQlDocument,
-    Inherited, Part, Request, ResolveError, Resolved, Row, SaveError, Times, TreeItem,
+    Inherited, Part, Request, ResolveError, Resolved, Row, SaveError, Times, TreeItem, described,
 };
 use spelaionapi_core::folders::{Folders, Placed, TeamFolder};
 use spelaionapi_core::literal_credentials;
@@ -153,7 +153,7 @@ impl Known {
 }
 
 /// Does `work` on the person's requests, where waiting for the disk holds nothing else.
-async fn on_files<T: Send + 'static>(
+pub(crate) async fn on_files<T: Send + 'static>(
     requests: &State<'_, Requests>,
     work: impl FnOnce(&Folders, &mut Known) -> CmdResult<T> + Send + 'static,
 ) -> CmdResult<T> {
@@ -305,6 +305,8 @@ pub struct EditedItem {
     /// Whether redirects are followed. `null`: what its folder says.
     pub follow_redirects: Option<bool>,
     pub times: TimesItem,
+    /// Its documentation, in Markdown. `null`: it has none.
+    pub description: Option<String>,
 }
 
 /// How long a send may take, in seconds, as a tab has it. `null`: what its folder says. Zero: what
@@ -485,7 +487,7 @@ pub struct NamedFileItem {
 }
 
 /// A request or a folder that has another id.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RelocatedItem {
     pub id: String,
@@ -884,10 +886,14 @@ impl InheritedTimeItem {
 impl EditedItem {
     /// What a tab shows of `request`.
     pub fn of(request: &Request) -> Self {
-        Self::with(Edited::of(request), Times::of(request))
+        Self::with(
+            Edited::of(request),
+            Times::of(request),
+            request.description.clone(),
+        )
     }
 
-    pub fn with(edited: Edited, times: Times) -> Self {
+    pub fn with(edited: Edited, times: Times, description: Option<String>) -> Self {
         Self {
             method: edited.method,
             url: edited.url,
@@ -898,10 +904,11 @@ impl EditedItem {
             body: edited.body.as_ref().map_or(BodyItem::None, BodyItem::from),
             follow_redirects: edited.follow_redirects,
             times: times.into(),
+            description,
         }
     }
 
-    pub fn apart(self) -> (Edited, Times) {
+    pub fn apart(self) -> (Edited, Times, Option<String>) {
         let edited = Edited {
             method: self.method,
             url: self.url,
@@ -912,13 +919,13 @@ impl EditedItem {
             body: self.body.into(),
             follow_redirects: self.follow_redirects,
         };
-        (edited, self.times.into())
+        (edited, self.times.into(), self.description)
     }
 
     /// The request it makes of `was`, which is what its file says; `None` for a new one.
     fn over(self, was: Option<&Request>) -> Request {
-        let (edited, times) = self.apart();
-        times.over(edited.over(was))
+        let (edited, times, description) = self.apart();
+        described(times.over(edited.over(was)), description)
     }
 }
 
@@ -1151,7 +1158,7 @@ fn save_alone(
     ShownItem { id, version }: ShownItem,
     edited: EditedItem,
 ) -> CmdResult<AutoSavedItem> {
-    let (edited, times) = edited.apart();
+    let (edited, times, description) = edited.apart();
     let tab = OpenTab {
         place: Place::Saved {
             request: id.clone(),
@@ -1164,6 +1171,7 @@ fn save_alone(
             others: Vec::new(),
         }),
         times,
+        description,
         missing: Vec::new(),
     };
     match auto_save::save(files, &tab)? {
@@ -1231,7 +1239,7 @@ fn save_new(
 /// The headers and parameters of a tab whose credential would go to its file as text.
 #[command]
 pub async fn credentials_to_save(edited: EditedItem) -> CmdResult<Vec<String>> {
-    let (Edited { headers, query, .. }, _) = edited.apart();
+    let (Edited { headers, query, .. }, ..) = edited.apart();
     Ok(literal_credentials(headers.iter().chain(&query)))
 }
 
@@ -1862,6 +1870,7 @@ mod tests {
             body: BodyItem::File { file: file.into() },
             follow_redirects: None,
             times: TimesItem::default(),
+            description: None,
         }
     }
 

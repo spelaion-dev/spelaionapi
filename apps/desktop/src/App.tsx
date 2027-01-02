@@ -13,6 +13,7 @@ import { CookiesNotice } from "./components/CookiesNotice";
 import { CopyCodeDialog, CopyCurlDialog, PasteCurlDialog } from "./components/CurlDialogs";
 import { CopyK6Dialog } from "./components/CopyK6Dialog";
 import { DuplicateEnvironmentDialog } from "./components/DuplicateEnvironmentDialog";
+import { DocumentationDialog } from "./components/DocumentationDialog";
 import { EnvironmentColumns } from "./components/EnvironmentColumns";
 import { EnvironmentDialog } from "./components/EnvironmentDialog";
 import type { EnvironmentActions } from "./components/EnvironmentPicker";
@@ -92,6 +93,7 @@ type Open =
   /** Of a team's folder; `tab` is the one whose send was refused for it. */
   | { readonly kind: "review"; readonly review: ReviewItem; readonly tab: number | null }
   | { readonly kind: "stopTrusting" | "closeFolder"; readonly team: string; readonly name: string }
+  | { readonly kind: "documentation"; readonly folder: string; readonly name: string }
   | { readonly kind: "copyK6"; readonly folder: string; readonly name: string; readonly environment: EnvironmentItem | null }
   /** Of the environment `id`, or of what is sent in none. */
   | { readonly kind: "cookies"; readonly id: string | null; readonly name: string | null }
@@ -431,6 +433,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       // Nothing goes in one that is not there, and never in another or in none.
       if (environments !== null && environments.chosen.kind !== "gone") setDialog({ kind: "copyK6", folder, name: nameOf({ kind: "folder", id: folder }), environment: chosenEnvironment });
     },
+    document: (folder) => setDialog({ kind: "documentation", folder, name: nameOf({ kind: "folder", id: folder }) }),
     openFolder: () => setDialog({ kind: "openFolder" }),
     review: (team) => void reviewFolder(team),
     stopTrusting: (team) => setDialog({ kind: "stopTrusting", team, name: nameOf({ kind: "folder", id: team }) }),
@@ -1002,6 +1005,8 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         const { tab } = dialog;
         return <CopyCodeDialog onWrite={(language, shell, secrets) => commands.copyAsCode(draftItem(tab), language, shell, secrets)} onCancel={() => setDialog(null)} />;
       }
+      case "documentation":
+        return <DocumentationDialog folder={dialog.folder} name={dialog.name} preferences={preferences} onClose={() => setDialog(null)} />;
       case "copyK6": {
         const { folder, name, environment } = dialog;
         return <CopyK6Dialog name={name} environment={environment} onWrite={(times, seconds) => commands.copyAsK6(folder, times, seconds, environment?.id ?? null)} onCancel={() => setDialog(null)} />;

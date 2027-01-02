@@ -55,12 +55,16 @@ memchr = "2"
 # It opens a `.pfx`, in Rust alone and with a limit to the work that the file can ask for.
 p12-keystore = "0.4.4"
 # The user and the password in the address of a proxy.
+# The person's browser, for a page that they asked to open.
+open = { version = "5", features = ["shellexecute-on-windows"] }
 percent-encoding = "2"
 pest = "2"
 # It opens a private key that has a password, as PKCS#8 has them.
 pkcs8 = { version = "0.11", features = ["3des", "encryption", "sha1-insecure"] }
 # Which domains belong to nobody: `co.uk`. A cookie is never for all of one.
 psl = "2"
+# The Markdown of a description (ADR-015): CommonMark with tables, and no HTML written.
+pulldown-cmark = { version = "0.13", default-features = false }
 regex = "1"
 # It draws an SVG, in Rust alone and in that same process. It never reads a compressed one.
 resvg = { version = "0.51", default-features = false, features = ["memmap-fonts", "raster-images", "system-fonts", "text"] }

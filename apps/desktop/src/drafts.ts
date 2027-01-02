@@ -34,6 +34,8 @@ export type Written = Address & {
   readonly body: DraftBody;
   readonly redirects: Redirects;
   readonly times: Times;
+  /** Its documentation, in Markdown; empty for none. */
+  readonly description: string;
 };
 
 /** Whether redirects are followed. `inherit`: what its folder says. */
@@ -157,7 +159,7 @@ export const NO_TABS: Tabs = { tabs: [], active: null, nextId: 1 };
 
 const NO_BODY: DraftBody = { kind: "json", text: "", query: "", queryVariables: "", operation: "", variables: true, fromFile: false, file: "", fields: [], parts: [] };
 const NO_AUTH: DraftAuth = { kind: "inherit", username: "", password: "", token: "", keyName: "", keyValue: "", place: "header", accessKey: "", secretKey: "", sessionToken: "", region: "", service: "" };
-const BLANK: Written = { method: METHODS[0], address: "", query: [], path: {}, headers: [], auth: NO_AUTH, body: NO_BODY, redirects: "inherit", times: NO_TIMES, nextRow: 1 };
+const BLANK: Written = { method: METHODS[0], address: "", query: [], path: {}, headers: [], auth: NO_AUTH, body: NO_BODY, redirects: "inherit", times: NO_TIMES, description: "", nextRow: 1 };
 
 /** The lowest number that no new request has in its name. */
 function freeNumber({ tabs }: Tabs): number {
@@ -189,7 +191,7 @@ export function pasted(tabs: Tabs, item: PastedItem, into: number | null): Tabs 
   const address = withAddress(BLANK, item.address);
   let { nextRow } = address;
   const row = ({ name, value, enabled, description }: RowItem): Row => ({ id: nextRow++, name, value: value ?? "", enabled, description });
-  const written: Written = { ...address, method: item.method, headers: item.headers.map(row), auth: NO_AUTH, body: writtenBody(item.body, row), redirects: "inherit", times: NO_TIMES, nextRow };
+  const written: Written = { ...address, method: item.method, headers: item.headers.map(row), auth: NO_AUTH, body: writtenBody(item.body, row), redirects: "inherit", times: NO_TIMES, description: "", nextRow };
   const { shell, leftOut, variables } = item;
   const report: PastedReport = { shell, leftOut, variables, files: filesOf(item.body) };
   const says = report.leftOut.length + report.variables.length + report.files.length > 0;
@@ -206,8 +208,8 @@ export function openedAgain(tabs: Tabs, item: PastItem, isThere: (folder: string
   let { nextRow } = address;
   const row = ({ name, value, enabled, description }: RowItem): Row => ({ id: nextRow++, name, value: value ?? "", enabled, description });
   const path = Object.fromEntries(Object.entries(item.path).map(([name, value]) => [name, value ?? ""]));
-  // The history does not say how long it could take.
-  const written: Written = { ...address, path, method: item.method, headers: item.headers.map(row), auth: writtenAuth(item.auth), body: writtenBody(item.body, row), redirects: writtenRedirects(item.followRedirects), times: NO_TIMES, nextRow };
+  // The history does not say how long it could take, nor has its documentation.
+  const written: Written = { ...address, path, method: item.method, headers: item.headers.map(row), auth: writtenAuth(item.auth), body: writtenBody(item.body, row), redirects: writtenRedirects(item.followRedirects), times: NO_TIMES, description: "", nextRow };
   const past: Past = { id, at, environment, withoutBody, kept, was: editedItem(written) };
   return { ...all, tabs: all.tabs.map((tab) => (tab.id === all.active ? { ...tab, ...written, missing, past } : tab)) };
 }
@@ -228,11 +230,11 @@ export function tabOf(tabs: Tabs, request: string): Draft | undefined {
   return tabs.tabs.find(({ place }) => place.kind === "saved" && place.request === request);
 }
 
-function writtenIn({ method, url, query, path, headers, auth, body, followRedirects, times }: EditedItem, others: readonly EditedItem["body"][] = []): Written {
+function writtenIn({ method, url, query, path, headers, auth, body, followRedirects, times, description }: EditedItem, others: readonly EditedItem["body"][] = []): Written {
   const address = addressOf(url, query, Object.fromEntries(Object.entries(path).map(([name, value]) => [name, value ?? ""])));
   let { nextRow } = address;
   const row = ({ name, value, enabled, description }: RowItem): Row => ({ id: nextRow++, name, value: value ?? "", enabled, description });
-  const written = { ...address, method, headers: headers.map(row), auth: writtenAuth(auth), redirects: writtenRedirects(followRedirects), times: writtenTimes(times) };
+  const written = { ...address, method, headers: headers.map(row), auth: writtenAuth(auth), redirects: writtenRedirects(followRedirects), times: writtenTimes(times), description: description ?? "" };
   const all = others.reduce<DraftBody>((all, other) => ({ ...writtenBody(other, row, all), kind: all.kind }), writtenBody(body, row));
   return { ...written, body: all, nextRow };
 }
@@ -690,6 +692,7 @@ export function editedItem(written: Written): EditedItem {
     body: bodyItem(written.body),
     followRedirects: redirectsItem(written.redirects),
     times: timesItem(written.times),
+    description: written.description === "" ? null : written.description,
   };
 }
 
@@ -737,7 +740,7 @@ export function isChanged(tab: Draft): boolean {
     const { username, password, token, keyName, keyValue, accessKey, secretKey, sessionToken, region, service } = tab.auth;
     if ([username, password, token, keyName, keyValue, accessKey, secretKey, sessionToken, region, service].some((one) => one !== "")) return true;
     if (tab.times.connect !== "" || tab.times.whole !== "") return true;
-    return tab.redirects !== "inherit" || tab.address !== "" || text + query + queryVariables + operation + file !== "" || [...tab.query, ...tab.headers, ...fields].some(isWritten) || parts.some(isWrittenPart);
+    return tab.redirects !== "inherit" || tab.description !== "" || tab.address !== "" || text + query + queryVariables + operation + file !== "" || [...tab.query, ...tab.headers, ...fields].some(isWritten) || parts.some(isWrittenPart);
   }
   return !sameRequest(tab, tab.place.was);
 }
@@ -751,6 +754,7 @@ function sameRequest(tab: Draft, was: EditedItem): boolean {
     now.followRedirects === was.followRedirects &&
     now.times.connect === was.times.connect &&
     now.times.whole === was.times.whole &&
+    now.description === was.description &&
     names.length === Object.keys(was.path).length &&
     names.every((name) => now.path[name] === was.path[name]) &&
     sameRows(now.query, was.query) &&

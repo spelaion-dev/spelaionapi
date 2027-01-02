@@ -103,23 +103,26 @@ pub enum RestoredPlaceItem {
 }
 
 impl WrittenItem {
-    fn with(written: Written, times: Times) -> Self {
+    fn with(written: Written, times: Times, description: Option<String>) -> Self {
         Self {
             others: written.others.iter().map(BodyItem::from).collect(),
-            edited: EditedItem::with(written.edited, times),
+            edited: EditedItem::with(written.edited, times, description),
         }
     }
 
-    fn apart(self) -> (Written, Times) {
-        let (edited, times) = self.edited.apart();
+    fn apart(self) -> (Written, Times, Option<String>) {
+        let (edited, times, description) = self.edited.apart();
         let others = self.others.into_iter().filter_map(Option::<Body>::from);
         let others = others.collect();
-        (Written { edited, others }, times)
+        (Written { edited, others }, times, description)
     }
 }
 
 pub(crate) fn to_keep(tab: OpenTabItem, known: &Known) -> OpenTab {
-    let (written, times) = tab.written.map(WrittenItem::apart).unzip();
+    let (written, times, description) = match tab.written.map(WrittenItem::apart) {
+        Some((written, times, description)) => (Some(written), times, description),
+        None => (None, Times::default(), None),
+    };
     OpenTab {
         place: match tab.place {
             OpenPlaceItem::New { number, folder } => Place::New { number, folder },
@@ -133,7 +136,8 @@ pub(crate) fn to_keep(tab: OpenTabItem, known: &Known) -> OpenTab {
         active: tab.active,
         pinned: tab.pinned,
         written,
-        times: times.unwrap_or_default(),
+        times,
+        description,
         missing: tab.missing,
     }
 }
@@ -160,7 +164,7 @@ fn to_show(tab: RestoredTab, known: &mut Known) -> RestoredItem {
         pinned: tab.pinned,
         written: tab
             .written
-            .map(|written| WrittenItem::with(written, tab.times)),
+            .map(|written| WrittenItem::with(written, tab.times, tab.description)),
         missing: tab.missing,
     }
 }
@@ -343,6 +347,7 @@ mod tests {
         let edited = EditedItem {
             method: "PUT".into(),
             times: TIMES,
+            description: Some("# Mine".into()),
             ..opened.edited.clone()
         };
         let tab = OpenTabItem {
@@ -384,6 +389,7 @@ mod tests {
         let written = back.written.unwrap();
         assert_eq!(written.edited.method, "PUT");
         assert_eq!(written.edited.times, TIMES);
+        assert_eq!(written.edited.description.as_deref(), Some("# Mine"));
         assert!(matches!(&written.others[..], [BodyItem::File { file }] if file == "a"));
         let RestoredPlaceItem::Saved { opened: same } = back.place else {
             panic!("it is another place");

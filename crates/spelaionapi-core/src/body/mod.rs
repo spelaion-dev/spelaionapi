@@ -28,6 +28,7 @@ pub(crate) use format::{Joining, is_json_word};
 use look::START;
 pub(crate) use look::extension;
 pub use look::{Look, NotShown, Picture};
+pub(crate) use look::{MOST_BYTES, picture_in};
 use rows::{Counter, Cutter, Rows, Span};
 pub(crate) use save::write_new;
 pub use search::{Found, MAX_SEARCH, SearchProblem, SearchText, Start};

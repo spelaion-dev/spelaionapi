@@ -234,6 +234,10 @@ a time.
   asks; its button says the method, and the focus starts on "Do not send". Escape sends nothing.
 - **Sending** is asked for once: a key that is held down does not ask again. What is wrong is said
   under the address, and nothing is sent.
+- **Its documentation** (`Documentation`) is read as a page or written as text, in the editor. It is
+  what somebody wrote, and never looks like a message of the app. A link shows its whole address, which
+  is what is pressed, and a picture of a server its address and a button that asks for it that time.
+  HTML is text. A folder's is the same in a dialog (`DocumentationDialog`), from its menu.
 
 ### The history
 The side panel's second view (`HistoryPanel`): what was sent, by days, the last one first, each with
