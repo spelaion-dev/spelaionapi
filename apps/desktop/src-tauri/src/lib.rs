@@ -19,7 +19,6 @@ mod finder;
 mod folders;
 mod history;
 mod k6;
-#[cfg(target_os = "macos")]
 mod menu;
 mod open_tabs;
 mod page_window;
@@ -164,6 +163,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             update::check_for_update,
             update::download_update,
             update::install_update,
+            menu::set_menu_language,
             window::set_window_title,
             window::toggle_full_screen,
             window::page_closes_window,
@@ -212,8 +212,11 @@ pub fn run() {
     } else {
         app
     };
-    #[cfg(target_os = "macos")]
-    let app = app.menu(menu::build).on_menu_event(menu::on_event);
+    let app = if cfg!(target_os = "macos") {
+        app.menu(menu::build).on_menu_event(menu::on_event)
+    } else {
+        app
+    };
     let result = app
         // A sync command that panics is answered with an error instead of ending the app.
         .invoke_handler(move |invoke| {

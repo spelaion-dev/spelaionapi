@@ -407,6 +407,8 @@ export const commands = {
 	 *  leave half a program.
 	 */
 	installUpdate: (version: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("install_update", { version })),
+	/**  The language that the page shows, for the menu to have the same one. Only macOS has a menu. */
+	setMenuLanguage: (language: ShownLanguage) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("set_menu_language", { language })),
 	/**  The window's title, as the system's task switcher shows it. */
 	setWindowTitle: (title: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("set_window_title", { title })),
 	toggleFullScreen: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("toggle_full_screen")),
@@ -3231,6 +3233,9 @@ export type ShownItem = {
 	id: string,
 	version: number,
 };
+
+/**  A language that the interface is shown in. */
+export type ShownLanguage = "en" | "es";
 
 export type SidebarSideItem = "left" | "right";
 
