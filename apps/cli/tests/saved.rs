@@ -8,6 +8,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use spelaion_files::keychain_names::FolderRoot;
 use spelaionapi_core::folders::Folders;
 use spelaionapi_core::history::History;
 use spelaionapi_core::trust::TrustedFolders;
@@ -93,7 +94,10 @@ impl Person {
 
     fn trust(&self) {
         let trusted = TrustedFolders::new(&self.personal());
-        let review = trusted.review(&self.repository().join(".spelaion"));
+        // By where it really is, as the app does: on macOS the folder for what is temporary is
+        // behind a link.
+        let root = FolderRoot::of(&self.repository().join(".spelaion")).unwrap();
+        let review = trusted.review(Path::new(root.as_str()));
         trusted.trust(&review.unwrap()).unwrap();
     }
 
