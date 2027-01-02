@@ -10,8 +10,9 @@ use spelaion_files::FileOf;
 use spelaionapi_core::collections::{
     ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Collections, CollectionsFolder, Content,
     Defaults, Edited, Folder, FolderDefaults, GraphQl, GraphQlDocument, InvalidRequest, Origin,
-    Part, Request, RequestProblem, ResolveError, Row, SaveError, Times, TreeItem,
+    Part, Request, RequestProblem, ResolveError, Row, SaveError, Times, TreeItem, described,
 };
+use spelaionapi_core::folders::Folders;
 use spelaionapi_core::{FileProblem, ProblemReason};
 
 /// A `.spelaion/` of its own for each test.
@@ -1264,6 +1265,37 @@ fn the_times_of_a_tab_change_only_their_own_lines() {
     });
     assert!(matches!(refused, Err(SaveError::Invalid(_))), "{refused:?}");
     assert_eq!(team.read("c/r.toml"), neither);
+}
+
+/// Each line of a documentation is one of the file, and of a diff (ADR-015).
+#[test]
+fn a_documentation_is_written_line_by_line() {
+    let team = Team::empty();
+    team.write("c/r.toml", &format!("# Ours.\n{GET}"));
+    let describe = |text: Option<&str>| {
+        let was = team.request("c/r");
+        let now = described(was.clone(), text.map(str::to_owned));
+        team.folder().save_request("c/r", Some(&was), &now).unwrap();
+        team.read("c/r.toml")
+    };
+    let first = describe(Some("Creates an order.\r\n\r\n| a |\r\n|---|\r\n| 1 |\r\n"));
+    let block = "description = '''\nCreates an order.\n\n| a |\n|---|\n| 1 |\n'''\n";
+    assert!(
+        first.starts_with("# Ours.\n") && first.contains(block),
+        "{first}"
+    );
+
+    let second = describe(Some("Creates an order.\n\n| a |\n|---|\n| 2 |\n"));
+    let (removed, added) = diff(&first, &second);
+    assert_eq!(removed, ["| 1 |"]);
+    assert_eq!(added, ["| 2 |"]);
+
+    // An empty one is none, unless the file says so: then it stays as it is.
+    let none = describe(Some(""));
+    assert!(!none.contains("description"), "{none}");
+    let empty = format!("description = \"\"\n{GET}");
+    team.write("c/r.toml", &empty);
+    assert_eq!(describe(None), empty);
 }
 
 #[test]
@@ -2724,4 +2756,43 @@ fn two_people_who_add_a_request_each_touch_no_file_of_the_other() {
     // What git does with both.
     one.write("c/create.toml", &other.read("c/create.toml"));
     assert_eq!(inside(&one, "c"), ["d", "x/", "a", "b", "create", "pay"]);
+}
+
+/// The one of a folder is in its `_folder.toml`, which keeps all else that it says.
+#[test]
+fn the_documentation_of_a_folder_is_written_over_what_was_read() {
+    let personal = tempfile::tempdir().unwrap();
+    let apis = personal.path().join("apis");
+    std::fs::create_dir_all(apis.join("shop/orders")).unwrap();
+    let file = apis.join("shop/_folder.toml");
+    let text = "# Ours\nschema_version = 1\r\nname = \"Shop\"\ndescription = \"One\\r\\ntwo\"\n\n[auth]\ntype = \"none\"\n";
+    std::fs::write(&file, text).unwrap();
+    let folders = Folders::new(personal.path());
+    let read = |id| folders.read_folder_description(id).unwrap();
+    let save = |id, was, now| folders.save_folder_description(id, was, now);
+    let on_disk = || std::fs::read_to_string(&file).unwrap();
+
+    assert_eq!(read("shop").as_deref(), Some("One\ntwo"));
+    // What was read, and nothing else, writes nothing.
+    save("shop", Some("One\ntwo"), Some("One\r\ntwo")).unwrap();
+    assert_eq!(on_disk(), text);
+    let changed = save("shop", Some("One"), Some("Three"));
+    assert!(matches!(changed, Err(SaveError::Changed { .. })));
+    assert_eq!(on_disk(), text);
+
+    save("shop", Some("One\ntwo"), Some("# A\n\nb\n")).unwrap();
+    let now = on_disk();
+    assert!(now.contains("description = '''\n# A\n\nb\n'''"), "{now}");
+    assert!(now.starts_with("# Ours\n") && now.contains("[auth]\ntype = \"none\"\n"));
+    save("shop", Some("# A\n\nb\n"), Some("")).unwrap();
+    assert!(!on_disk().contains("description"));
+
+    // One with no file has it then.
+    assert_eq!(read("shop/orders"), None);
+    save("shop/orders", None, Some("a")).unwrap();
+    assert_eq!(read("shop/orders").as_deref(), Some("a"));
+    // And one that is not there is not made.
+    assert!(save("shop/gone", None, Some("a")).is_err());
+    assert!(!apis.join("shop/gone").exists());
+    assert!(folders.read_folder_description("").is_err());
 }

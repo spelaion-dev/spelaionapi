@@ -114,7 +114,15 @@ const ROWS: [&[&str]; 4] = [
     &["body", "parts"],
 ];
 
-/// What a body has of several lines, where variables are replaced unless it says otherwise.
+/// What can have several lines, each of them one of the file.
+const TEXTS: [&[&str]; 4] = [
+    &["description"],
+    &["body", "text"],
+    &["body", "query"],
+    &["body", "query_variables"],
+];
+
+/// What a body has of them, where variables are replaced unless it says otherwise.
 const TEXTS_OF_A_BODY: [&str; 3] = ["text", "query", "query_variables"];
 
 /// Makes the new `file` say `now`, with the comments and the order of `like`, the text of the one
@@ -257,7 +265,7 @@ fn document(text: &str) -> Result<DocumentMut, String> {
         .map_err(|_| "it is not a TOML document".to_owned())
 }
 
-/// `value` as a new file: a row per line, and a body of several lines as it is.
+/// `value` as a new file: a row per line, and a text of several lines as it is.
 fn fresh_document(value: &impl Serialize) -> Result<DocumentMut, String> {
     let text = toml::to_string(value).map_err(|_| "it cannot be written as TOML".to_owned())?;
     let mut fresh = document(&text)?;
@@ -267,8 +275,8 @@ fn fresh_document(value: &impl Serialize) -> Result<DocumentMut, String> {
             lay_out(rows);
         }
     }
-    for field in TEXTS_OF_A_BODY {
-        if let Some(text) = find_mut(&mut fresh, &["body", field])
+    for path in TEXTS {
+        if let Some(text) = find_mut(&mut fresh, path)
             && let Some(block) = text.as_str().and_then(as_block)
         {
             *text = Item::Value(block);

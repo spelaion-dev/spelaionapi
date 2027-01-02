@@ -43,6 +43,7 @@ import { type Alone, type AnswerLayout, AnswerSplit } from "./AnswerSplit";
 import { AuthSection } from "./AuthSection";
 import { CodeEditor, type EditorHandle, type EditorPreferences } from "./CodeEditor";
 import { PastedNotice } from "./CurlDialogs";
+import { Documentation } from "./Documentation";
 import { type EnvironmentActions, EnvironmentPicker } from "./EnvironmentPicker";
 import { FileField } from "./FileField";
 import { GraphQlBody } from "./GraphQlBody";
@@ -91,7 +92,7 @@ export type TabHandle = {
   readonly reviewed: () => void;
 };
 
-type Section = "parameters" | "headers" | "auth" | "body" | "options" | "variables" | "preview";
+type Section = "parameters" | "headers" | "auth" | "body" | "options" | "variables" | "preview" | "documentation";
 
 /** The send whose answer has a body to save, if there is one. */
 function savable(view: SendView): number | null {
@@ -194,6 +195,8 @@ export const RequestTab = memo(function RequestTab({
   const [section, setSection] = useState<Section>("parameters");
   /** Whether its tables are written as text. */
   const [asText, setAsText] = useState(false);
+  /** Whether its documentation is being written, and not read. */
+  const [isDocWritten, setDocWritten] = useState(false);
   const [answerView, setAnswerView] = useState<AnswerView>({ section: "body", shownAs: "best", path: "", joined: false });
   const [alone, setAlone] = useState<Alone>(null);
   const [saving, setSaving] = useState<Saving>({ kind: "none" });
@@ -397,6 +400,7 @@ export const RequestTab = memo(function RequestTab({
     ["options", t("request.options")],
     ["variables", t("request.variables")],
     ["preview", t("request.preview")],
+    ["documentation", t("request.documentation")],
   ];
   /** How the table of the section in front is edited, when it has one. */
   const howEdited = (
@@ -526,6 +530,17 @@ export const RequestTab = memo(function RequestTab({
             <div className="request-bar">
               <Segmented label={t("request.sections")} value={section} options={sections} onChange={setSection} />
               {(section === "parameters" || section === "headers") && howEdited}
+              {section === "documentation" && (
+                <Segmented
+                  label={t("documentation.how")}
+                  value={isDocWritten ? "write" : "read"}
+                  options={[
+                    ["read", t("documentation.read")],
+                    ["write", t("documentation.write")],
+                  ]}
+                  onChange={(how) => setDocWritten(how === "write")}
+                />
+              )}
               {section === "auth" && (
                 <select className="input request-kind" aria-label={t("auth.kind")} value={auth.kind} onChange={(event) => writeAuth({ kind: event.target.value as AuthKind })}>
                   {AUTH_KINDS.map((one) => (
@@ -598,6 +613,22 @@ export const RequestTab = memo(function RequestTab({
             {section === "options" && <OptionsSection redirects={redirects} times={draft.times} folder={folderOf(place)} onRedirects={(redirects) => write(() => ({ redirects }))} onTimes={(times) => write(() => ({ times }))} />}
             {section === "variables" && active && environments !== null && <UsedVariables draft={item} environments={environments} />}
             {section === "preview" && active && environments !== null && <RequestPreview draft={item} environments={environments} after={after} />}
+            {section === "documentation" &&
+              (isDocWritten ? (
+                <div className="request-editor">
+                  <CodeEditor
+                    key={`documentation-${draft.reading}`}
+                    label={t("documentation.editor")}
+                    language="text"
+                    takesVariables={false}
+                    initial={draft.description}
+                    preferences={preferences}
+                    onChange={(description) => write(() => ({ description }))}
+                  />
+                </div>
+              ) : (
+                <Documentation text={draft.description} folder={folderOf(place)} empty={t("documentation.empty")} onWrite={() => setDocWritten(true)} />
+              ))}
             {section === "body" && notChosen !== null && (
               <p className="field-error request-refused" role="alert">
                 {errorText(t, notChosen)}

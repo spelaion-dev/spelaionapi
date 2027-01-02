@@ -12,7 +12,7 @@ pub(super) const START: usize = 512;
 
 /// What a picture may weigh, and how many pixels it may have, to be shown. A few bytes can hold
 /// more pixels than a window has memory for.
-pub(super) const MOST_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MOST_BYTES: u64 = 16 * 1024 * 1024;
 const MOST_PIXELS: usize = 64_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,7 +158,7 @@ impl Body {
 
     /// The whole of a picture that a window can show, and what it is.
     pub fn picture(&self) -> Result<(Picture, Vec<u8>), NotShown> {
-        let picture = Picture::of(&self.stored.start).ok_or(NotShown::NotPicture)?;
+        Picture::of(&self.stored.start).ok_or(NotShown::NotPicture)?;
         if self.len() > MOST_BYTES {
             return Err(NotShown::TooLarge);
         }
@@ -167,12 +167,21 @@ impl Body {
         };
         // It fits: it is no more than `MOST_BYTES`.
         let bytes = self.bytes(0, self.len() as usize).map_err(not_read)?;
-        let size = imagesize::blob_size(&bytes).map_err(|_| NotShown::Broken)?;
-        if size.width.saturating_mul(size.height) > MOST_PIXELS {
-            return Err(NotShown::TooLarge);
-        }
-        Ok((picture, bytes))
+        picture_in(&bytes).map(|picture| (picture, bytes))
     }
+}
+
+/// What picture `bytes`, a whole one, are, if a window can show it.
+pub(crate) fn picture_in(bytes: &[u8]) -> Result<Picture, NotShown> {
+    let picture = Picture::of(bytes).ok_or(NotShown::NotPicture)?;
+    if bytes.len() as u64 > MOST_BYTES {
+        return Err(NotShown::TooLarge);
+    }
+    let size = imagesize::blob_size(bytes).map_err(|_| NotShown::Broken)?;
+    if size.width.saturating_mul(size.height) > MOST_PIXELS {
+        return Err(NotShown::TooLarge);
+    }
+    Ok(picture)
 }
 
 #[cfg(test)]

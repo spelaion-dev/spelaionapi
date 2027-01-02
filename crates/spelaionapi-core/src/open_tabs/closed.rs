@@ -76,6 +76,7 @@ mod tests {
                 others: Vec::new(),
             }),
             times: Times::default(),
+            description: None,
             missing: Vec::new(),
         }
     }

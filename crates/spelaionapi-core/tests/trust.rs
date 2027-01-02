@@ -1619,6 +1619,7 @@ fn a_servers_variable_that_another_request_uses_is_seen_when_a_send_is_refused()
                 others: Vec::new(),
             }),
             times: Times::default(),
+            description: None,
             missing: Vec::new(),
         };
         let tabs = OpenTabs::claim(&team.personal()).unwrap().unwrap();

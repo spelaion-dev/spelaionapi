@@ -2,7 +2,7 @@
 //! what is about to be written, so it does less than a save that is asked for: it never writes over
 //! a file that is not as the tab read it, nor puts in one what may be secret.
 
-use crate::collections::{Request, SaveError};
+use crate::collections::{Request, SaveError, described};
 use crate::folders::Folders;
 use crate::open_tabs::{OpenTab, Place, only_in_tab};
 
@@ -33,6 +33,7 @@ pub fn save(files: &Folders, tab: &OpenTab) -> Result<AutoSaved, SaveError> {
         return Ok(AutoSaved::MayBeSecret(names));
     }
     let now: Request = tab.times.over(written.edited.clone().over(Some(is)));
+    let now = described(now, tab.description.clone());
     files.save_request(id, Some(is), Some(was), &now)?;
     Ok(AutoSaved::Saved)
 }
@@ -92,6 +93,7 @@ mod tests {
                     others: Vec::new(),
                 }),
                 times: Times::default(),
+                description: None,
                 missing: Vec::new(),
             }
         }
@@ -130,6 +132,22 @@ mod tests {
         assert_eq!(person.says(), says);
         save(&person.files, &with(None, Some(9))).unwrap();
         assert!(!person.says().contains("connect_timeout"));
+    }
+
+    #[test]
+    fn its_documentation_goes_to_its_file_unless_it_may_have_a_secret() {
+        let person = Person::new();
+        let with = |says: &str| OpenTab {
+            description: Some(says.into()),
+            ..person.tab(|_| {})
+        };
+        let done = save(&person.files, &with("One.\nTwo.")).unwrap();
+        assert_eq!(done, AutoSaved::Saved);
+        let says = person.says();
+        assert!(says.contains("description = '''\nOne.\nTwo.'''"), "{says}");
+        let waits = save(&person.files, &with("Authorization: Bearer hunter2hunter2")).unwrap();
+        assert_eq!(waits, AutoSaved::MayBeSecret(vec!["Authorization".into()]));
+        assert_eq!(person.says(), says);
     }
 
     #[test]

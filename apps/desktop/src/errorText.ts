@@ -12,6 +12,7 @@ import type {
   GraphQlProblemItem,
   HistoryProblemItem,
   KeptProblemItem_Serialize as KeptProblemItem,
+  NoPictureItem,
   NotFormattedItem,
   NotInEnvironmentItem_Serialize as NotInEnvironmentItem,
   NotPostmanItem,
@@ -762,6 +763,29 @@ export function sendErrorText(t: Say, error: SendErrorItem): { readonly text: st
   return { text: `${text} ${t(`send.arrival.${error.arrival}`)}`, detail };
 }
 
+function noPictureText(t: Say, problem: NoPictureItem): string {
+  switch (problem.kind) {
+    case "file":
+      return t(`documentation.noPicture.${problem.problem.kind === "notThere" || problem.problem.kind === "outside" ? problem.problem.kind : "notFile"}`);
+    case "notPicture":
+    case "tooLarge":
+    case "broken":
+    case "notWeb":
+    case "tooLong":
+      return t(`documentation.noPicture.${problem.kind}`);
+    case "notRead":
+      return t("documentation.noPicture.notRead", { detail: problem.detail });
+    case "status":
+      return t("documentation.noPicture.status", { status: problem.status });
+    case "notSent":
+      return sendProblemText(t, problem.problem).text;
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
 /** Of a network profile, whose passwords are not the secrets of an environment. */
 export function profileErrorText(t: Say, error: CommandError): string {
   if (error.kind === "passwordsNotPutBack")
@@ -846,6 +870,10 @@ export function errorText(t: Say, error: CommandError): string {
       return notFormattedText(t, error.problem);
     case "notShown":
       return notShownText(t, error.problem);
+    case "noPicture":
+      return noPictureText(t, error.problem);
+    case "pageNotOpened":
+      return t("documentation.notOpened", { detail: error.detail });
     case "notRead":
       return t("errors.notRead", { detail: error.detail });
     case "notChosen":

@@ -3,6 +3,7 @@
 //! Bringing them back sends nothing.
 
 mod closed;
+mod description;
 mod redacted;
 
 use std::fs::{File, TryLockError};
@@ -14,6 +15,7 @@ use spelaion_files::atomic::{self, NewFileMode};
 
 use crate::collections::{Body, Edited, Request, Times};
 pub use closed::{ClosedTabs, Reopened};
+use description::{KeptDescription, with_description_hidden};
 use redacted::{Kept, seen};
 
 /// In the personal folder.
@@ -46,6 +48,8 @@ pub struct OpenTab {
     pub written: Option<Written>,
     /// With `written`; without it, they are its file's too.
     pub times: Times,
+    /// The documentation, in the same way.
+    pub description: Option<String>,
     /// What was not kept another time and the tab still tells of, by its name.
     pub missing: Vec<String>,
 }
@@ -74,6 +78,8 @@ pub struct RestoredTab {
     pub written: Option<Written>,
     /// With `written`; without it, they are its file's too.
     pub times: Times,
+    /// The documentation, in the same way.
+    pub description: Option<String>,
     /// What it had and may be secret, by its name: it was not kept.
     pub missing: Vec<String>,
 }
@@ -114,6 +120,9 @@ struct KeptTab {
     /// With `written`. An earlier version did not keep them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     times: Option<Times>,
+    /// In the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<KeptDescription>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -251,7 +260,7 @@ pub fn only_in_tab(tab: &OpenTab, files: &impl Fn(&str) -> Option<Request>) -> V
 
 /// A tab as it is written, and the names of what it loses.
 fn kept(tab: &OpenTab, files: &impl Fn(&str) -> Option<Request>) -> (KeptTab, Vec<String>) {
-    let (written, lost) = match &tab.written {
+    let (written, description, lost) = match &tab.written {
         Some(written) => {
             // The file may be gone, or somebody may have changed it: nothing is there any more.
             let file = match &tab.place {
@@ -261,10 +270,11 @@ fn kept(tab: &OpenTab, files: &impl Fn(&str) -> Option<Request>) -> (KeptTab, Ve
                     now.as_ref() == Some(*was)
                 }),
             };
-            let (written, lost) = Kept::of(written, file);
-            (Some(written), lost)
+            let (written, mut lost) = Kept::of(written, file);
+            let description = KeptDescription::of(tab.description.as_deref(), file, &mut lost);
+            (Some(written), Some(description), lost)
         }
-        None => (None, Vec::new()),
+        None => (None, None, Vec::new()),
     };
     let mut missing = tab.missing.clone();
     missing.extend(
@@ -279,7 +289,10 @@ fn kept(tab: &OpenTab, files: &impl Fn(&str) -> Option<Request>) -> (KeptTab, Ve
         },
         Place::Saved { request, was } => KeptPlace::Saved {
             request: request.clone(),
-            seen: was.as_deref().filter(|_| written.is_some()).and_then(seen),
+            seen: was
+                .as_deref()
+                .filter(|_| written.is_some())
+                .and_then(seen_without_secrets),
         },
     };
     let kept = KeptTab {
@@ -288,9 +301,15 @@ fn kept(tab: &OpenTab, files: &impl Fn(&str) -> Option<Request>) -> (KeptTab, Ve
         pinned: tab.pinned,
         missing,
         times: written.is_some().then_some(tab.times),
+        description,
         written,
     };
     (kept, lost)
+}
+
+/// What a file said, to know it again: its documentation too is without what may be secret.
+fn seen_without_secrets(file: &Request) -> Option<String> {
+    seen(&with_description_hidden(file))
 }
 
 fn restored(tab: KeptTab, files: &impl Fn(&str) -> Option<Request>) -> Option<RestoredTab> {
@@ -301,6 +320,7 @@ fn restored(tab: KeptTab, files: &impl Fn(&str) -> Option<Request>) -> Option<Re
         mut missing,
         written,
         times,
+        description,
     } = tab;
     let place = match place {
         KeptPlace::New { number, folder } => RestoredPlace::New { number, folder },
@@ -309,8 +329,8 @@ fn restored(tab: KeptTab, files: &impl Fn(&str) -> Option<Request>) -> Option<Re
             if written.is_none() && now.is_none() {
                 return None;
             }
-            let is_same =
-                written.is_none() || (was.is_some() && now.as_deref().and_then(seen) == was);
+            let is_same = written.is_none()
+                || (was.is_some() && now.as_deref().and_then(seen_without_secrets) == was);
             RestoredPlace::Saved {
                 request,
                 now,
@@ -337,12 +357,20 @@ fn restored(tab: KeptTab, files: &impl Fn(&str) -> Option<Request>) -> Option<Re
         }
         written
     });
+    let description = match description {
+        Some(description) => description.read(file, &mut missing),
+        None => match &place {
+            RestoredPlace::Saved { now: Some(now), .. } => now.description.clone(),
+            RestoredPlace::Saved { now: None, .. } | RestoredPlace::New { .. } => None,
+        },
+    };
     Some(RestoredTab {
         place,
         active,
         pinned,
         written,
         times,
+        description,
         missing,
     })
 }
@@ -409,6 +437,7 @@ mod tests {
                     others: Vec::new(),
                 }),
                 times: Times::default(),
+                description: None,
                 missing: Vec::new(),
             }
         }
@@ -439,6 +468,7 @@ mod tests {
             pinned: false,
             written: Some(Written { edited, others }),
             times: Times::default(),
+            description: None,
             missing: Vec::new(),
         }
     }
@@ -580,6 +610,59 @@ mod tests {
         assert_eq!(back[0].written.as_ref().unwrap().edited.method, "PUT");
         assert_eq!(back[0].times.timeout, Some(5));
         assert_eq!(back[1].times, Times::default());
+    }
+
+    #[test]
+    fn the_documentation_that_is_written_comes_back() {
+        let person = Person::new();
+        person.write(&format!("description = \"of the file\"\n{FILE_SAYS}"));
+        for says in [None, Some("# One\n\n| a |\n|---|\n| ''' \"\"\" |\n")] {
+            let description = says.map(str::to_owned);
+            let of_a_file = OpenTab {
+                description: description.clone(),
+                ..person.tab(|_| {})
+            };
+            let new = OpenTab {
+                description: description.clone(),
+                ..new_tab(blank(), Vec::new())
+            };
+            let (back, lost) = person.again(&[of_a_file, new]);
+            assert_eq!(back[0].description, description);
+            assert_eq!(back[1].description, description);
+            assert!(lost.iter().all(Vec::is_empty), "{lost:?}");
+        }
+        // A version that did not show it kept the tab.
+        let tab = person.tab(|edited| edited.method = "PUT".into());
+        person.tabs.keep(&[tab], &|id| person.read(id)).unwrap();
+        let mut kept: toml::Table = person.kept().parse().unwrap();
+        let tab = kept["tabs"][0].as_table_mut().unwrap();
+        assert!(tab.remove("description").is_some());
+        fs::write(person.dir.path().join(FILE), kept.to_string()).unwrap();
+        let back = person.restore();
+        assert_eq!(back[0].description.as_deref(), Some("of the file"));
+    }
+
+    #[test]
+    fn what_may_be_secret_in_the_documentation_is_only_in_the_file() {
+        let person = Person::new();
+        let says = "Send `Authorization: Bearer hunter2hunter2`";
+        let tab = || OpenTab {
+            description: Some(says.into()),
+            ..person.tab(|_| {})
+        };
+        let (back, lost) = person.again(&[tab()]);
+        assert_eq!(lost, [["Authorization"]]);
+        assert_eq!(back[0].missing, ["Authorization"]);
+
+        // The file says the same: nothing is lost while it does.
+        person.write(&format!("description = \"{says}\"\n{FILE_SAYS}"));
+        let (back, lost) = person.again(&[tab()]);
+        assert!(lost[0].is_empty(), "{lost:?}");
+        assert_eq!(back[0].description.as_deref(), Some(says));
+        person.write(FILE_SAYS);
+        let back = person.restore();
+        assert!(back[0].missing.contains(&"Authorization".to_owned()));
+        assert!(!back[0].description.as_deref().unwrap().contains("hunter"));
     }
 
     #[test]

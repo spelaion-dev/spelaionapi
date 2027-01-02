@@ -554,6 +554,38 @@ impl Folders {
         requests.save_request_shown(&placed.id, was, shown, now)
     }
 
+    /// The documentation of the folder `id`: what its `_folder.toml` says in `description`.
+    pub fn read_folder_description(&self, id: &str) -> Result<Option<String>, SaveError> {
+        let item = TreeItem::Folder(id.to_owned());
+        let (requests, _, own) = self.item(&item)?;
+        requests.folder_description(own.id())
+    }
+
+    /// Writes it, if the file still says `was`.
+    pub fn save_folder_description(
+        &self,
+        id: &str,
+        was: Option<&str>,
+        now: Option<&str>,
+    ) -> Result<(), SaveError> {
+        let item = TreeItem::Folder(id.to_owned());
+        let (requests, _, own) = self.item(&item)?;
+        requests.save_folder_description(own.id(), was, now)
+    }
+
+    /// The picture that the documentation of the folder `id`, or of a request in it, names `file`.
+    /// The person's own opens none from outside its collection either: what an import wrote in it
+    /// is somebody else's.
+    pub(crate) fn open_picture(&self, id: &str, file: &str) -> Result<File, BodyFileProblem> {
+        let item = TreeItem::Folder(id.to_owned());
+        let (requests, _, own) = self.item(&item).map_err(|_| BodyFileProblem::NotThere)?;
+        let beside = Beside {
+            of: FileOf::Team,
+            ..requests.beside(own.id())
+        };
+        open_body_file(file, Some(&beside)).map(|(_, opened)| opened)
+    }
+
     /// What the folders give to whatever is in the folder `id`.
     pub fn given_in(&self, id: &str) -> Result<Inherited, ResolveError> {
         let none = || ResolveError::NoFolder { id: id.to_owned() };

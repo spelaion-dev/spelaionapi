@@ -26,6 +26,8 @@ export type TreeActions = {
   readonly remove: (items: readonly TreeItemItem[]) => void;
   /** Shows all its requests as a script for k6. */
   readonly copyK6: (folder: string) => void;
+  /** Shows its documentation, to be read or written. */
+  readonly document: (folder: string) => void;
   readonly openFolder: () => void;
   /** Shows what is not as it was trusted in a team's folder. */
   readonly review: (team: string) => void;

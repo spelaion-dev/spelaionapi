@@ -2437,6 +2437,78 @@ const steps = [
     },
   ],
   [
+    "the documentation of a request is read as a page, and written in its file",
+    async () => {
+      const { request, documentation } = texts.en;
+      const far = server.asked("/spy");
+      const pictures = server.asked("/picture");
+      mkdirSync(join(apis, "told"), { recursive: true });
+      writeFileSync(join(apis, "told/_folder.toml"), 'schema_version = 1\nname = "Told"\n');
+      const head = '# Ours.\nschema_version = 1\nname = "Told one"\n';
+      const says = `# Orders\n\nCreates an order and **charges it**.\n\n| Status | Means |\n|---|:-:|\n| 201 | Created |\n\n- one\n- two\n\n[The guide](${server.address}/spy) ![A picture](${server.address}/picture)\n\n![Ours](a%20picture.png) ![Not ours](../elsewhere.png)\n\n<img src="${server.address}/spy" onerror="document.title='run'">\n\n`;
+      writeFileSync(join(apis, "told/one.toml"), `${head}description = '''\n${says}'''\nmethod = "GET"\nurl = "http://a.test/{{id}}"\n`);
+      // The smallest one: a PNG of a pixel.
+      writeFileSync(join(apis, "told/a picture.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
+      const nothing = await untouched({ asked: () => Array(server.asked("/spy") - far + server.asked("/picture") - pictures).fill("the server") });
+      await page.comeBack();
+      await page.filterTree("told one", "Told one");
+      await page.press("Enter");
+      await page.waitFor("the request", `document.querySelector('.tab-panel:not([hidden]) .request-address')?.value === 'http://a.test/{{id}}'`);
+      await page.choose(request.sections, "documentation");
+      const shown = ".tab-panel:not([hidden]) .documentation";
+      const text = (selector) => `document.querySelector(${JSON.stringify(`${shown} ${selector}`)})?.textContent`;
+      await page.waitFor("its title", `${text("h3")} === 'Orders' && ${text("strong")} === 'charges it' && ${text("th + th")} === 'Means' && ${text("li + li")} === 'two'`);
+      const holds = (what, text) => page.waitFor(what, `document.querySelector('${shown}').innerText.includes(${JSON.stringify(text)})`);
+      await holds("the address of a link", `The guide (${server.address}/spy)`);
+      const pictureOf = (text) => documentation.pictureOf.replace("{{text}}", text);
+      await holds("the address of a picture of a server", `${pictureOf("A picture")} (${server.address}/picture)`);
+      await page.waitFor("the picture of the collection", `document.querySelector('${shown} img[alt="Ours"]')?.naturalWidth === 1`);
+      await holds("why the one outside is not shown", documentation.noPicture.outside);
+      await page.waitFor("its HTML as text, and nothing that takes the window away", `document.querySelector('${shown}').innerText.includes('<img src=') && document.querySelector('${shown}').querySelector('a, script') === null`);
+      await nothing("the documentation");
+      await page.accessible("the documentation of a request");
+      await page.shot("94-documentation-light");
+      await page.clickButton(documentation.ask);
+      await page.waitFor("the picture of the server", `document.querySelector('${shown} img[alt="A picture"]')?.naturalWidth > 0`);
+      expect(server.asked("/picture") === pictures + 1, "the picture was not asked for once");
+
+      // Written, it is a change of the tab, and each of its lines one of the file.
+      await page.choose(documentation.how, "write");
+      const editor = await page.inFront(`[aria-label=${JSON.stringify(documentation.editor)}]`);
+      await driver.evaluate(`document.querySelector(${JSON.stringify(editor)}).focus()`);
+      await page.press("End", { ctrl: true });
+      await page.write("Ask *us* first.");
+      await page.choose(documentation.how, "read");
+      await page.waitFor("what was written", `${text("em")} === 'us'`);
+      await page.press("S", { ctrl: true });
+      const now = await waitForFile("told/one.toml", "Ask *us* first.");
+      expect(now.startsWith(head) && now.includes(`description = '''\n${says}Ask *us* first.'''\n`), `the file is not as it was written:\n${now}`);
+
+      await page.press("W", { ctrl: true });
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+      await page.replaceIn(".tree-filter-field", "");
+
+      // The one of its folder, which has none yet.
+      await page.waitFor("the folder", `[...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'Told')`);
+      await inMenuOf("Told", request.documentation);
+      await page.waitForDialog(documentation.title.replace("{{name}}", "Told"));
+      await page.clickButton(documentation.start);
+      const inDialog = await page.mark("the editor of the dialog", "document.querySelector('dialog[open] .cm-content')");
+      await driver.typeInto(inDialog, "All *orders*.");
+      await page.accessible("the documentation of a folder");
+      await page.press("Escape");
+      await page.waitFor("the question about what is lost", `document.querySelector('dialog[open]').textContent.includes(${JSON.stringify(texts.en.discard.confirm)})`);
+      await page.clickButton(documentation.keep);
+      await page.waitFor("the text as a page", `(() => { document.querySelector('dialog[open] [data-value=read]').click(); return document.querySelector('dialog[open] .documentation em')?.textContent === 'orders'; })()`);
+      await page.shot("94-documentation-folder-light");
+      await page.clickButton(texts.en.discard.save);
+      await page.waitForNoDialog();
+      expect(written("told/_folder.toml").includes("All *orders*."), "the folder's file has no documentation");
+      rmSync(join(apis, "told"), { recursive: true });
+      await page.comeBack();
+    },
+  ],
+  [
     "what a folder gives is told again when its file changes, as it is sent",
     async () => {
       const { request, auth, options, answer } = texts.en;

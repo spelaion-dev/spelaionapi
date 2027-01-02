@@ -33,6 +33,7 @@ percent-encoding = { workspace = true }
 pest = { workspace = true }
 pkcs8 = { workspace = true }
 psl = { workspace = true }
+pulldown-cmark = { workspace = true }
 regex = { workspace = true }
 resvg = { workspace = true }
 rusqlite = { workspace = true }

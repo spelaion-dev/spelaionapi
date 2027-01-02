@@ -128,6 +128,7 @@ export function RequestsPanel({
       { id: "rename", label: t("tree.rename"), separatorBefore: true, disabled: broken, onSelect: () => actions.rename(item) },
       ...withAll([item]),
       ...(row.node.kind === "folder" ? [alphabetical(id, row.node.ordered)] : []),
+      ...(kind === "folder" ? [{ id: "documentation", label: t("request.documentation"), separatorBefore: true, disabled: broken, onSelect: () => actions.document(id) }] : []),
       ...(kind === "folder" ? [{ id: "copyK6", label: t("tree.copyK6"), onSelect: () => actions.copyK6(id) }] : []),
       remove([item]),
     ];

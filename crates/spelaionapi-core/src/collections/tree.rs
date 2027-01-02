@@ -363,7 +363,7 @@ impl CollectionsFolder {
     ) -> Result<(Request, Option<Written>), SaveError> {
         let file = self.request_file(id)?;
         self.could_save(id, now)?;
-        let now = with_lf_body(now.clone());
+        let now = with_lf_texts(now.clone());
         let written = write(&file, was, &now, self.new_file(), |text| {
             parse_request(&file, text, Whose { of: self.of, id })
         })?;
@@ -394,6 +394,47 @@ impl CollectionsFolder {
         text.map(|text| parse_defaults(&file, &text))
             .transpose()
             .map_err(SaveError::DoesNotLoad)
+    }
+
+    /// What people read of the folder `id`, with LF line ends.
+    pub(crate) fn folder_description(&self, id: &str) -> Result<Option<String>, SaveError> {
+        let says = self.folder_there(id)?;
+        let description = says.and_then(|says| says.description);
+        Ok(description.map(|text| with_lf(&text)))
+    }
+
+    /// Only if it still says `was`. An empty text is none.
+    pub(crate) fn save_folder_description(
+        &self,
+        id: &str,
+        was: Option<&str>,
+        now: Option<&str>,
+    ) -> Result<(), SaveError> {
+        let before = self.folder_there(id)?;
+        let said = before.as_ref().and_then(|says| says.description.as_deref());
+        let text = |text: Option<&str>| text.map(with_lf).unwrap_or_default();
+        if text(said) != text(was) {
+            let file = self.folder_to_save_in(Some(id))?.join(DEFAULTS_FILE);
+            return Err(SaveError::Changed { file });
+        }
+        let now = text(now);
+        if now == text(said) {
+            return Ok(());
+        }
+        let now = FolderDefaults {
+            description: Some(now).filter(|now| !now.is_empty()),
+            ..before.clone().unwrap_or_default()
+        };
+        self.save_folder(id, before.as_ref(), &now)
+    }
+
+    /// As `read_folder`, of a folder that is there.
+    fn folder_there(&self, id: &str) -> Result<Option<FolderDefaults>, SaveError> {
+        let folder = self.folder_to_save_in(Some(id))?;
+        if !folder.is_dir() {
+            return Err(SaveError::Changed { file: folder });
+        }
+        self.read_folder(id)
     }
 
     pub(crate) fn beside(&self, folder: &str) -> Beside {
@@ -529,8 +570,12 @@ impl CollectionsFolder {
     }
 }
 
-/// A body is sent with LF line ends, and written so.
-fn with_lf_body(mut request: Request) -> Request {
+/// A body is sent with LF line ends, and written so. So is what people read, for each line of it to
+/// be one of the file.
+fn with_lf_texts(mut request: Request) -> Request {
+    if let Some(description) = &mut request.description {
+        *description = with_lf(description);
+    }
     match &mut request.body {
         Some(
             Body::Json(Content::Text { text, .. })

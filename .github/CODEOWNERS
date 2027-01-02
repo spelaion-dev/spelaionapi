@@ -45,6 +45,12 @@
 /crates/**/*tls*            @petilolz @frglez
 /crates/**/idle.rs          @petilolz @frglez
 
+# What a documentation of somebody else's shows, which pictures it reads and asks for, and what opens in
+# the browser.
+/crates/spelaionapi-core/src/documentation.rs  @petilolz @frglez
+/crates/spelaionapi-core/src/documentation/    @petilolz @frglez
+/apps/desktop/src-tauri/src/browser.rs         @petilolz @frglez
+
 # What signs a request: with whose key, and what of it is told.
 /crates/spelaionapi-core/src/send/signing/  @petilolz @frglez
 
