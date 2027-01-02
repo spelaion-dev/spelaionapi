@@ -45,25 +45,33 @@ export function callsReader<Call extends Known, Problem>(
     page = next;
     show(next);
   };
+  const refresh = () => {
+    turn += 1;
+    const own = turn;
+    void list(null).then((read) => {
+      if (isOver || own !== turn) return;
+      if (read.status === "error") fail(read.error);
+      else showing(readAgain(read.data, page));
+    });
+  };
   return {
-    refresh: () => {
-      turn += 1;
-      const own = turn;
-      void list(null).then((read) => {
-        if (isOver || own !== turn) return;
-        if (read.status === "error") fail(read.error);
-        else showing(readAgain(read.data, page));
-      });
-    },
+    refresh,
     older: () => {
       const end = page?.calls[page.calls.length - 1];
       if (end === undefined) return;
-      void list(end.id).then((read) => {
+      // The last one is read again with them: it says that they are of the same audit.
+      void list(end.id + 1).then((read) => {
         const last = page?.calls[page.calls.length - 1];
         // They go under that one, and it may not be the last one any more.
         if (isOver || page === null || last === undefined || !isSame(last, end)) return;
-        if (read.status === "error") fail(read.error);
-        else showing({ calls: [...page.calls, ...read.data.calls], more: read.data.more });
+        if (read.status === "error") {
+          fail(read.error);
+          return;
+        }
+        const [first, ...older] = read.data.calls;
+        // It was deleted, and these are of a new one.
+        if (first === undefined || !isSame(first, end)) refresh();
+        else showing({ calls: [...page.calls, ...older], more: read.data.more });
       });
     },
     stop: () => {

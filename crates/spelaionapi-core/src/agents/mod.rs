@@ -431,9 +431,26 @@ impl Agents {
             }
         };
         let audit = self.audit.clone();
-        let kept = blocking(move || audit.end(id, &end)).await?;
-        kept.map_err(Refused::NotAudited)?;
-        result
+        told_once_kept(result, end, move |end| audit.end(id, end)).await
+    }
+}
+
+/// `result`, once `keep` has written its `end`. When this program fails right then, what was sent
+/// is told as sent.
+async fn told_once_kept<T>(
+    result: Result<T, Refused>,
+    end: CallEnd,
+    keep: impl FnOnce(&CallEnd) -> Result<(), AuditError> + Send + 'static,
+) -> Result<T, Refused> {
+    let may_have_sent = match &end {
+        CallEnd::Answered { .. } | CallEnd::Failed { .. } => true,
+        CallEnd::Listed | CallEnd::Refused { .. } => false,
+    };
+    match blocking(move || keep(&end)).await {
+        Ok(Ok(())) => result,
+        Ok(Err(error)) => Err(Refused::NotAudited(error)),
+        Err(_) if may_have_sent => Err(Refused::NotTold),
+        Err(broken) => Err(broken),
     }
 }
 
@@ -580,4 +597,35 @@ fn shortened(text: &str, most: usize) -> String {
         short.push('…');
     }
     short
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn what_was_sent_is_told_when_writing_its_end_breaks() {
+        let failed = CallEnd::Failed {
+            detail: "no answer".to_owned(),
+        };
+        let refused = CallEnd::Refused {
+            detail: "no".to_owned(),
+        };
+        for (end, was_sent) in [
+            (CallEnd::Answered { status: 200 }, true),
+            (failed, true),
+            (CallEnd::Listed, false),
+            (refused, false),
+        ] {
+            let kept = told_once_kept(Ok(1), end.clone(), |_| Ok(())).await;
+            assert_eq!(kept.unwrap(), 1);
+            let told = told_once_kept(Ok(1), end.clone(), |_| panic!("it breaks")).await;
+            let is_told = match told.unwrap_err() {
+                Refused::NotTold => true,
+                Refused::Broken => false,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(is_told, was_sent, "{end:?}");
+        }
+    }
 }

@@ -2865,7 +2865,8 @@ const steps = [
       const shown = await driver.evaluate(`[...${rows}].slice(0, 5).map((row) => row.textContent)`);
       for (const [at, text] of [agents.notSaid, agents.refused, agents.failed, "404", agents.listed].entries()) expect(shown[at].includes(text), `the call ${at} says ${shown[at]}`);
       await page.clickButton(agents.older);
-      await page.waitFor("the ones before", `${rows}.length === 200`);
+      // The last one is read again with them.
+      await page.waitFor("the ones before", `${rows}.length === 199`);
       await page.clickButton(agents.older);
       await page.waitFor("all of them", `${rows}.length === ${MANY_CALLS + 5} && ![...document.querySelectorAll('button')].some((b) => b.textContent === ${JSON.stringify(agents.older)})`);
       // From the keyboard: its command goes to the first one, and Enter opens it in its place.

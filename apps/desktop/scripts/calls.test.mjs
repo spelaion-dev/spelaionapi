@@ -55,8 +55,8 @@ test("the older ones that were asked for are shown though the last ones are read
     await answer(0, page(true, 9, 8));
     reader.older();
     reader.refresh();
-    assert.deepEqual(asked.map(({ before }) => before), [null, 8, null]);
-    const answers = { 1: page(false, 7, 6), 2: page(true, 10, 9, 8) };
+    assert.deepEqual(asked.map(({ before }) => before), [null, 9, null]);
+    const answers = { 1: page(false, 8, 7, 6), 2: page(true, 10, 9, 8) };
     for (const at of order) await answer(at, answers[at]);
     assert.deepEqual(shown.at(-1), [[10, 9, 8, 7, 6], false]);
   }
@@ -69,15 +69,31 @@ test("the older ones are added once, and only under the ones that they are older
   await answer(0, page(true, 9, 8));
   reader.older();
   reader.older();
-  await answer(1, page(true, 7, 6));
-  await answer(2, page(true, 7, 6));
+  await answer(1, page(true, 8, 7, 6));
+  await answer(2, page(true, 8, 7, 6));
   assert.deepEqual(shown, [[[9, 8], true], [[9, 8, 7, 6], true]]);
   // So many came that the ones between are not read.
   reader.older();
   reader.refresh();
   await answer(4, page(true, 30, 29));
-  await answer(3, page(false, 5, 4));
+  await answer(3, page(false, 6, 5, 4));
   assert.deepEqual(shown.at(-1), [[30, 29], true]);
+});
+
+test("the older ones of an audit that was deleted are not joined to the ones of the new one", async () => {
+  const written = (at, more, ...all) => ({ calls: all.map((id) => ({ id, at })), more });
+  for (const older of [written("new", false, 8, 7), written("new", false, 2, 1), written("new", false)]) {
+    const { reader, asked, shown, answer } = reading();
+    reader.refresh();
+    await answer(0, written("old", true, 9, 8));
+    reader.older();
+    await answer(1, older);
+    // The last ones are read again, and nothing else is shown before.
+    assert.deepEqual(asked.map(({ before }) => before), [null, 9, null]);
+    assert.equal(shown.length, 1);
+    await answer(2, written("new", false, 2, 1));
+    assert.deepEqual(shown.at(-1), [[2, 1], false]);
+  }
 });
 
 test("what comes late, or once the list is gone, changes nothing", async () => {
