@@ -29,4 +29,5 @@ use. **It can use nothing until you say what.**
 
 `Ctrl+Shift+Y` is **Show what agents asked for**: every call, also the ones that were refused, and why.
 
-The rest, with each limit, is in [the MCP server](../mcp.md).
+The rest, with each limit, is in [the MCP server](../mcp.md). What could go wrong, and the
+test that proves what stops it, is in [its security](../mcp-security.md).
