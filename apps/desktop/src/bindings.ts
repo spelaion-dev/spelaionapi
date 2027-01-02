@@ -2235,6 +2235,7 @@ export type PastItem_Deserialize = {
 	body: BodyItem_Deserialize,
 	/**  `null`: what its folder says. */
 	followRedirects?: boolean | null,
+	times: TimesItem_Deserialize,
 	/**  What may be secret and was not kept, by its name. */
 	missing: string[],
 	/**  The request's body was too big to be kept. */
@@ -2259,6 +2260,7 @@ export type PastItem_Serialize = {
 	body: BodyItem_Serialize,
 	/**  `null`: what its folder says. */
 	followRedirects: boolean | null,
+	times: TimesItem_Serialize,
 	/**  What may be secret and was not kept, by its name. */
 	missing: string[],
 	/**  The request's body was too big to be kept. */

@@ -2516,7 +2516,7 @@ const steps = [
       const { request, auth, dialog, history } = texts.en;
       mkdirSync(join(apis, "team"), { recursive: true });
       writeFileSync(join(apis, "team/_folder.toml"), `schema_version = 1\nname = "Team"\nbase_url = "${server.address}"\n[auth]\ntype = "bearer"\ntoken = "{{token}}"\n`);
-      writeFileSync(join(apis, "team/mine.toml"), 'schema_version = 1\nname = "Mine"\nmethod = "GET"\nurl = "/key"\n');
+      writeFileSync(join(apis, "team/mine.toml"), 'schema_version = 1\nname = "Mine"\nmethod = "GET"\nurl = "/key"\n[options]\ntimeout = 45\n');
       await page.comeBack();
       await page.waitFor("the request of the team", `[...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'Team')`);
       await driver.evaluate(`(() => { const row = (name) => [...document.querySelectorAll('[role=treeitem]')].find((one) => one.querySelector('.tree-name').textContent === name);
@@ -2556,6 +2556,8 @@ const steps = [
       expect(past.url === "/key" && past.headers[past.headers.indexOf("X-Team") + 1] === "***", `the history has ${past.headers.join(", ")}`);
       await page.accessible("a send of the history in a tab");
       await page.shot("42-past-light");
+      await page.choose(request.sections, "options");
+      await page.waitFor("how long it could take", `[2, 3].map((at) => document.querySelector(\`.tab-panel:not([hidden]) .request-auth .field:nth-child(\${at}) input\`)?.value).join() === ',45'`);
       expect(server.asked("/key") === 1, "opening it sent it again");
       // Nothing was written in it: it closes without asking.
       await page.press("W", { ctrl: true });

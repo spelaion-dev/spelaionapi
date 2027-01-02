@@ -11,7 +11,7 @@ use spelaion_files::secret_reading::SecretSources;
 use super::redacted::MOST_BODY;
 use super::store::{FIND, PART, PART_BODIES, TAKEN};
 use super::*;
-use crate::collections::{self, Content, GraphQl, GraphQlDocument, Row};
+use crate::collections::{self, Content, GraphQl, GraphQlDocument, Row, Times};
 use crate::environments::{RequestOf, Step, Unsent};
 use crate::graphql::LOGIN;
 use crate::proxy::PersonsProxy;
@@ -83,6 +83,47 @@ fn what_was_made_up_is_kept_as_it_was_sent() {
         }
     }
     assert_eq!(hidden, []);
+}
+
+/// The ones of the request itself: what it leaves out is still its folder's when it is opened again.
+#[test]
+fn how_long_it_said_that_it_may_take_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = History::open(dir.path()).unwrap();
+    let all = [
+        (None, None),
+        (Some(3), None),
+        (None, Some(45)),
+        (Some(3), Some(45)),
+    ];
+    for (connect_timeout, timeout) in all {
+        let mut unsent = unsent("http://a", None);
+        unsent.draft.options.connect_timeout = connect_timeout;
+        unsent.draft.options.timeout = timeout;
+        history
+            .keep(&prepared(unsent), &answered(b"ok"), true)
+            .unwrap();
+    }
+    let times = |id| history.past(id).unwrap().unwrap().request.times;
+    for (id, (connect_timeout, timeout)) in (1..).zip(all) {
+        let said = Times {
+            connect_timeout,
+            timeout,
+        };
+        assert_eq!(times(id), said);
+    }
+
+    // What an earlier version kept says nothing of them, and opens.
+    let database = Connection::open(dir.path().join("api/history.db")).unwrap();
+    let changed = database
+        .execute(
+            "UPDATE sends SET request = json_remove(request, '$.times') WHERE id = 4",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    assert_eq!(times(4), Times::default());
+    assert_eq!(times(3).timeout, Some(45));
 }
 
 fn timings() -> Timings {

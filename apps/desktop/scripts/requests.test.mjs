@@ -570,6 +570,7 @@ const past = (change = {}) => ({
   auth: AUTHS[2],
   body: { type: "text", kind: "json", text: "{}", variables: false },
   followRedirects: false,
+  times: { connect: null, whole: 45 },
   missing: ["X-Token"],
   withoutBody: false,
   kept: "whole",
@@ -587,8 +588,8 @@ test("a send of the history opens in a tab of its own, which has nothing to save
   assert.deepEqual({ method, address, path, auth, body }, { method: "POST", address: "https://a.test/{id}?q=1", path: { id: "7" }, auth: AUTHS[2], body: past().body });
   assert.equal(headers[0].name, "X-A");
   assert.equal(draftItem(tab).followRedirects, false);
-  // The history does not say its times: they are its folder's.
-  assert.deepEqual(draftItem(tab).times, { connect: null, whole: null });
+  assert.deepEqual(tab.times, { connect: "", whole: "45" });
+  assert.deepEqual(draftItem(tab).times, { connect: null, whole: 45 });
   assert.ok(!isChanged(tab));
   assert.ok(isChanged(edited(tabs, 2, () => ({ method: "PUT" })).tabs[1]));
   // The same one again is another tab: the first may have been written in.

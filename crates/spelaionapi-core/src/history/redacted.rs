@@ -11,7 +11,7 @@ use spelaion_files::FileOf;
 
 use crate::body::Body as AnswerBody;
 use crate::collections::{
-    Auth, Body, Content, GraphQl, GraphQlDocument, Part, Row, around_variables, has_made_up,
+    Auth, Body, Content, GraphQl, GraphQlDocument, Part, Row, Times, around_variables, has_made_up,
     has_mistyped, replaced, variable_names,
 };
 use crate::environments::{Unsent, Values};
@@ -44,6 +44,9 @@ pub struct KeptRequest {
     /// Whether it said that redirects are followed. `None`: what its folder says.
     #[serde(default)]
     pub follow_redirects: Option<bool>,
+    /// How long it said that it may take. An earlier version kept none.
+    #[serde(default)]
+    pub times: Times,
     /// What it had and is not here, by its name.
     pub missing: Vec<String>,
     /// Whether it had a body that is not here: it was too big, or gave its place to newer ones.
@@ -78,6 +81,7 @@ impl KeptRequest {
             auth,
             body,
             follow_redirects: _,
+            times: _,
             missing: _,
             without_body: _,
         } = self;
@@ -211,6 +215,10 @@ impl Trace {
             auth: draft.auth.clone(),
             body: draft.body.clone(),
             follow_redirects: draft.options.follow_redirects,
+            times: Times {
+                connect_timeout: draft.options.connect_timeout,
+                timeout: draft.options.timeout,
+            },
             missing: Vec::new(),
             without_body: false,
         };

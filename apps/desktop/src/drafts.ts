@@ -206,8 +206,7 @@ export function openedAgain(tabs: Tabs, item: PastItem, isThere: (folder: string
   let { nextRow } = address;
   const row = ({ name, value, enabled, description }: RowItem): Row => ({ id: nextRow++, name, value: value ?? "", enabled, description });
   const path = Object.fromEntries(Object.entries(item.path).map(([name, value]) => [name, value ?? ""]));
-  // The history does not say how long it could take.
-  const written: Written = { ...address, path, method: item.method, headers: item.headers.map(row), auth: writtenAuth(item.auth), body: writtenBody(item.body, row), redirects: writtenRedirects(item.followRedirects), times: NO_TIMES, nextRow };
+  const written: Written = { ...address, path, method: item.method, headers: item.headers.map(row), auth: writtenAuth(item.auth), body: writtenBody(item.body, row), redirects: writtenRedirects(item.followRedirects), times: writtenTimes(item.times), nextRow };
   const past: Past = { id, at, environment, withoutBody, kept, was: editedItem(written) };
   return { ...all, tabs: all.tabs.map((tab) => (tab.id === all.active ? { ...tab, ...written, missing, past } : tab)) };
 }
