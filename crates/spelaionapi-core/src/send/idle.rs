@@ -89,6 +89,11 @@ impl Idle {
         kept
     }
 
+    /// Closes the ones that nothing goes by any more, now that some of their ways were let go of.
+    pub fn let_go(&self) {
+        drop(self.alive());
+    }
+
     /// One for `key`. By HTTP/1.1 nobody else has it until it is kept again; by HTTP/2 several
     /// sends share it. What its way was told is noted in `secrets`, the ones of who takes it.
     pub fn take(&self, key: &Key, secrets: &SentSecrets) -> Option<Connection> {

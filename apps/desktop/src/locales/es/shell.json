@@ -776,7 +776,8 @@
       "history": "Historial",
       "proxy": "Proxy",
       "updates": "Actualizaciones",
-      "agents": "Agentes MCP"
+      "agents": "Agentes MCP",
+      "servers": "Servidores SSH"
     },
     "language": "Idioma",
     "languageSystem": "El del sistema",
@@ -896,7 +897,9 @@
     "historyNotKept": "Lo que se envió no está en el historial: {{detail}}",
     "historyNotDeleted": "Lo que se iba a borrar del historial sigue ahí: {{detail}}",
     "audit": "No se ha podido leer lo que han pedido los agentes: {{detail}}",
-    "clientNotSetUp": "No se ha configurado {{client}}: {{detail}}"
+    "clientNotSetUp": "No se ha configurado {{client}}: {{detail}}",
+    "knownServerChanged": "esa línea ya no está como se mostraba",
+    "personsKnownHosts": "{{file}} es el tuyo, que la aplicación nunca escribe"
   },
   "problems": {
     "at": "{{place}}: {{reason}}",
@@ -1766,5 +1769,37 @@
       "antigravity": "Antigravity"
     },
     "program": "Programa que ejecuta tu agente"
+  },
+  "knownServers": {
+    "intro": "Los servidores SSH por los que pasan tus perfiles de red, por sus claves. Nada se conecta mientras cambias esto. Los que trae una carpeta de equipo se ven al revisarla.",
+    "search": "Buscar servidores, tipos y huellas",
+    "accepted": "Claves aceptadas en la aplicación",
+    "acceptedHelp": "Cada una que dijiste que era correcta, en {{file}}, que comparten SpelaionSSH y SpelaionDB. Si un servidor cambió de verdad su clave, quita la antigua: el siguiente envío te muestra la nueva.",
+    "authorities": "Autoridades de certificación de confianza",
+    "authoritiesHelp": "Por un servidor con un certificado que una de ellas firmó para él no se pregunta.",
+    "revoked": "Claves revocadas",
+    "revokedHelp": "Nunca se aceptan para sus servidores, diga lo que diga otra línea. Desde aquí no se quitan.",
+    "persons": "Tu known_hosts",
+    "personsHelp": "{{file}}, solo para verlo: SpelaionAPI nunca lo escribe.",
+    "none": "No hay ninguna.",
+    "noMatch": "Nada coincide con la búsqueda.",
+    "hashed": "(servidor oculto)",
+    "line": "Línea {{line}}",
+    "notRead": "No se pudo leer: {{detail}}",
+    "remove": "Quitar…",
+    "removeOf": "Quitar {{hosts}}, en la línea {{line}}…",
+    "removeTitle": "¿Quitar esta clave?",
+    "removeText": "El siguiente envío por «{{hosts}}» pregunta si es el servidor que quieres, salvo que lo diga otra línea. Compara su clave antes de decir que sí. Se quita esta línea:",
+    "removeAuthorityText": "Deja de confiarse en los certificados que firmó para «{{hosts}}». Se quita esta línea:",
+    "removeConfirm": "Quitar la clave",
+    "removed": "{{hosts}} se ha quitado.",
+    "notRemoved": "{{hosts}} no se ha quitado: {{detail}}",
+    "problems": {
+      "unknownMarker": "Empieza por una palabra con @ que no se conoce. No se puede conectar con ningún servidor que nombre.",
+      "noKey": "No tiene clave. No se puede conectar con ningún servidor que nombre.",
+      "notKey": "Su clave no se puede leer. No se puede conectar con ningún servidor que nombre.",
+      "notHashed": "El nombre oculto de su servidor está mal escrito. No se puede conectar con ningún servidor hasta que se quite la línea.",
+      "notText": "No es texto. No se puede conectar con ningún servidor hasta que corrijas la línea en su archivo."
+    }
   }
 }

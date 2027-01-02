@@ -2935,6 +2935,53 @@ const steps = [
     },
   ],
   [
+    "the SSH servers that are known are listed with what is wrong in their file, and one is taken out once it is asked",
+    async () => {
+      const { dialog, knownServers, settings } = texts.en;
+      const file = join(personal, "known_hosts");
+      const before = existsSync(file) ? readFileSync(file) : null;
+      const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ";
+      const kept = `# smoke's\n@revoked old.smoke.test ${key}\n@new smoke.test ${key}\n`;
+      const line = `[bastion.smoke.test]:2222 ${key}`;
+      writeFileSync(file, `${kept}${line}\n`);
+      await page.clickButton(settings.title, { label: true });
+      await page.waitForDialog(settings.title);
+      await page.clickButton(settings.category.servers);
+      // What the person of this computer has in theirs is not looked for.
+      await page.waitForDialog(knownServers.accepted);
+      await page.replaceIn("dialog[open] .tree-filter-field", "smoke.test");
+      const hosts = (list) => page.waitFor(`the servers ${list.join(", ")}`, `[...document.querySelectorAll('.server-hosts')].map((one) => one.textContent).join() === ${JSON.stringify(list.join())}`);
+      await hosts(["smoke.test", "[bastion.smoke.test]:2222", "old.smoke.test"]);
+      await page.waitForDialog(knownServers.problems.unknownMarker);
+      for (const theme of ["dark", "light"]) {
+        await driver.evaluate(`document.documentElement.dataset.theme = '${theme}'`);
+        await page.accessible(`the known SSH servers, in the ${theme} theme`);
+        await page.shot(`96-known-servers-${theme}`);
+      }
+      const remove = knownServers.removeOf.replace("{{hosts}}", "[bastion.smoke.test]:2222").replace("{{line}}", "4");
+      await page.clickButton(remove, { label: true });
+      const asked = await page.waitForDialog(knownServers.removeTitle);
+      expect(asked.includes(line), `it asks\n${asked}`);
+      await page.waitFor("the focus on what changes nothing", `document.activeElement.textContent === ${JSON.stringify(dialog.cancel)}`);
+      await page.accessible("the question before a known server is taken out");
+      await page.shot("97-known-server-remove-light");
+      await page.press("Escape");
+      await page.waitForDialog(knownServers.accepted);
+      await hosts(["smoke.test", "[bastion.smoke.test]:2222", "old.smoke.test"]);
+      expect(readFileSync(file, "utf8") === `${kept}${line}\n`, "a no took it out");
+      await page.clickButton(remove, { label: true });
+      await page.waitForDialog(knownServers.removeTitle);
+      await page.clickButton(knownServers.removeConfirm);
+      await page.waitForDialog(knownServers.removed.replace("{{hosts}}", "[bastion.smoke.test]:2222"));
+      await hosts(["smoke.test", "old.smoke.test"]);
+      expect(readFileSync(file, "utf8") === kept, `the file says\n${readFileSync(file, "utf8")}`);
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      if (before === null) rmSync(file);
+      else writeFileSync(file, before);
+    },
+  ],
+  [
     "a collection of Postman's arrives with its environment, its secrets in no file, and what is left out is told",
     async () => {
       const { postman, palette, ask, environment } = texts.en;

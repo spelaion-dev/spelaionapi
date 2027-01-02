@@ -10,6 +10,7 @@ import type { Offer, UpdateState } from "../updates";
 import { AgentsPage } from "./AgentsPage";
 import { Dialog } from "./Dialog";
 import { Icon } from "./Icons";
+import { KnownServersPage, RemoveServerDialog, SERVERS_VIEW } from "./KnownServersPage";
 import { Segmented } from "./Segmented";
 import { ShortcutsPage } from "./ShortcutsPage";
 import { UpdateStatus } from "./Updates";
@@ -52,6 +53,7 @@ export function SettingsDialog({
   const id = useId();
   const [limits, setLimits] = useState<SettingsLimits | null>(null);
   const [failure, setFailure] = useState<CommandError | null>(null);
+  const [servers, setServers] = useState(SERVERS_VIEW);
   useEffect(() => {
     let gone = false;
     void commands.settingsLimits().then((result) => {
@@ -74,6 +76,7 @@ export function SettingsDialog({
   // What was refused is not said again at a control that has gone back to what is saved.
   const choose = (to: SettingsCategory) => {
     setFailure(null);
+    setServers(SERVERS_VIEW);
     onCategory(to);
   };
   const errorOf = (field: keyof Settings) => (failure !== null && failedField === field ? errorText(t, failure) : null);
@@ -265,6 +268,8 @@ export function SettingsDialog({
             )}
           </div>
         );
+      case "servers":
+        return <KnownServersPage view={servers} onView={(change) => setServers((now) => ({ ...now, ...change }))} />;
       case "agents":
         return <AgentsPage onShowCalls={onShowCalls} />;
       case "shortcuts":
@@ -284,6 +289,7 @@ export function SettingsDialog({
     }
   };
 
+  if (servers.removing !== null) return <RemoveServerDialog server={servers.removing} onDone={(said) => setServers((now) => ({ ...now, removing: null, said }))} />;
   return (
     <Dialog
       title={t("settings.title")}

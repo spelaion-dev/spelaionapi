@@ -50,6 +50,7 @@
 
 # The way to a server through SSH: whose keys are taken, and where a password goes.
 /crates/**/*route*          @petilolz @frglez
+/crates/**/*known_hosts*    @petilolz @frglez
 
 # Which proxy a request goes by, never directly instead, and who is told its password.
 /crates/**/*proxy*          @petilolz @frglez

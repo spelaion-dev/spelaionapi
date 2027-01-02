@@ -2996,6 +2996,38 @@ select.rows-field {
   max-width: 40%;
 }
 
+/* Settings' SSH servers. */
+.server-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xl);
+}
+.server-group > .field-label {
+  margin: 0;
+}
+.server-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.server-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-md);
+  padding: var(--space-sm) 0;
+  border-bottom: var(--hairline) solid var(--line);
+}
+.server-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.server-key {
+  font-family: var(--font-code);
+}
+
 /* Settings' Shortcuts. */
 .shortcut-list {
   margin: 0;

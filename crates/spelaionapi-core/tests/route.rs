@@ -28,6 +28,7 @@ use spelaionapi_core::environments::{
     EnvironmentsFolder, NotSent, RequestOf, Step, TunnelProblem, Unsent,
 };
 use spelaionapi_core::history::{BodyKept, History, Past};
+use spelaionapi_core::known_hosts::{NotForgotten, forget_server, known_servers};
 use spelaionapi_core::proxy::{PersonsProxy, ProxyFor, SystemProxy, SystemProxyError};
 use spelaionapi_core::send::{
     Answer, Arrival, Asked, Client, Draft, Failure, Phase, RouteAnswer, RouteProblem,
@@ -1122,6 +1123,69 @@ async fn a_key_that_the_person_revokes_is_not_used_by_what_is_open() {
     assert!(
         matches!(error.problem, RouteProblem::KeyRevoked { .. }),
         "{error:?}"
+    );
+}
+
+/// The person may have taken it out because it was never the right one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_is_taken_out_is_asked_about_though_its_way_was_open() {
+    let server = parrot().await;
+    let bastion = Bastion::to(&server).await;
+    let person = bastion.person(true);
+    let to = "http://inside.test/";
+    person.sends_with(PASSWORD).await;
+    done(&person.send("e", to)).await;
+    assert_eq!(bastion.logins(), 1);
+
+    let known = known_servers(&person.personal()).app.lines;
+    let [line] = &known[..] else {
+        panic!("{known:?}");
+    };
+    // One that is not taken out closes nothing.
+    let forget = |text: &str| forget_server(&person.personal(), line.line, text, &person.client);
+    assert_eq!(forget("other"), Err(NotForgotten::Changed));
+    done(&person.send("e", to)).await;
+    assert_eq!(bastion.logins(), 1);
+
+    forget(&line.text).unwrap();
+    bastion.is_left().await;
+    let sending = person.send("e", to);
+    let question = asked(&sending).await;
+    assert!(
+        matches!(question.question, RouteQuestion::UnknownHost { .. }),
+        "{question:?}"
+    );
+    says(&sending, &question, RouteAnswer::Yes).await;
+    done(&sending).await;
+    assert_eq!(bastion.logins(), 2);
+    assert_eq!(known_servers(&person.personal()).app.lines.len(), 1);
+}
+
+/// Its key was looked for before it was taken out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_is_taken_out_as_its_way_opens_is_asked_about_by_the_next_send() {
+    let server = parrot().await;
+    let bastion = Bastion::to(&server).await;
+    let person = bastion.person(true);
+    let to = "http://inside.test/";
+    let sending = person.send("e", to);
+    let password = asked(&sending).await;
+    let known = known_servers(&person.personal()).app.lines;
+    forget_server(
+        &person.personal(),
+        known[0].line,
+        &known[0].text,
+        &person.client,
+    )
+    .unwrap();
+    says(&sending, &password, typed(PASSWORD, true)).await;
+    done(&sending).await;
+
+    let sending = person.send("e", to);
+    let question = asked(&sending).await;
+    assert!(
+        matches!(question.question, RouteQuestion::UnknownHost { .. }),
+        "{question:?}"
     );
 }
 
