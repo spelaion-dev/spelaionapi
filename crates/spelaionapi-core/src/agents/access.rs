@@ -50,14 +50,15 @@ struct Granted {
     environment: String,
 }
 
-/// The names that environments have for agents in one place, there or not: which folders are open
-/// can change later.
+/// The names that environments, or collections, have for agents in one place, there or not: which
+/// folders are open can change later.
+#[derive(Default)]
 pub(crate) struct NamesOfAgents(BTreeSet<String>);
 
 impl NamesOfAgents {
     /// Those of the person's own environments, or of the ones in the team's folder `team`. With a
     /// file that does not load, which they are is not known.
-    pub fn of(personal: &Path, team: Option<&Path>) -> Result<Self, FileProblem> {
+    pub fn of_environments(personal: &Path, team: Option<&Path>) -> Result<Self, FileProblem> {
         let is_here = |one: &Entry| match team {
             None => one.folder.is_none() || one.own_environment,
             Some(team) => !one.own_environment && one.may_be_in(team),
@@ -66,6 +67,22 @@ impl NamesOfAgents {
         Ok(Self(
             entries.map(|one| in_one_case(&one.environment)).collect(),
         ))
+    }
+
+    /// The same, of the collections.
+    pub fn of_collections(personal: &Path, team: Option<&Path>) -> Result<Self, FileProblem> {
+        let is_here = |one: &Entry| match team {
+            None => one.folder.is_none(),
+            Some(team) => one.may_be_in(team),
+        };
+        let entries = entries(personal)?.into_iter().filter(is_here);
+        Ok(Self(
+            entries.map(|one| in_one_case(&one.collection)).collect(),
+        ))
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
     }
 
     pub fn has(&self, name: &str) -> bool {

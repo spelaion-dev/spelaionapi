@@ -79,6 +79,7 @@ impl Arrived {
             &EnvironmentsFolder::personal(arrived.dir.path()),
             SecretsGo::ToTheKeychain,
             &arrived.keychain,
+            &crate::send::Client::new(),
         );
         if let Err(error) = written {
             panic!("{error}");
@@ -798,9 +799,13 @@ fn an_import_goes_last_and_what_is_in_it_has_no_number() {
     requests.place(&shop, None, Some(&first)).unwrap();
     let environments = EnvironmentsFolder::personal(arrived.dir.path());
     let secrets = SecretsGo::ToTheKeychain;
-    let written = arrived
-        .import
-        .write(&requests, &environments, secrets, &arrived.keychain);
+    let written = arrived.import.write(
+        &requests,
+        &environments,
+        secrets,
+        &arrived.keychain,
+        &crate::send::Client::new(),
+    );
     let ids = written
         .unwrap_or_else(|error| panic!("{error}"))
         .collections;

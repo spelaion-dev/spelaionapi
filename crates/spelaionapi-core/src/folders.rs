@@ -30,6 +30,7 @@ use crate::environments::{
     OpenEnvironment, OpenError, Renamed, SecretsInCopy, SecretsToCopy, UntilItFails,
 };
 use crate::problem::{FileProblem, ProblemReason};
+use crate::send::Client;
 use crate::trust::{TrustedFolders, body_item};
 
 mod profiles;
@@ -778,9 +779,10 @@ impl Folders {
         &self,
         inside: Option<&str>,
         name: &str,
+        client: &Client,
     ) -> Result<String, SaveError> {
         let (environments, placed) = self.environments_to_save(inside.unwrap_or_default())?;
-        Ok(placed.beside(environments.create(name)?))
+        Ok(placed.beside(environments.create(name, client)?))
     }
 
     /// As `EnvironmentsFolder::secrets_to_copy`.
@@ -800,9 +802,11 @@ impl Folders {
         name: &str,
         secrets: SecretsInCopy,
         keychain: &dyn Keychain,
+        client: &Client,
     ) -> Result<String, ChangeError> {
         let (environments, placed) = self.environments_to_save(id)?;
-        Ok(placed.beside(environments.duplicate(&placed.id, name, secrets, keychain)?))
+        let copy = environments.duplicate(&placed.id, name, secrets, keychain, client)?;
+        Ok(placed.beside(copy))
     }
 
     /// What each of the environments `ids` has, in that order. One that is not there, or does not

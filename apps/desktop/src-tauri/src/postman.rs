@@ -24,6 +24,7 @@ use crate::answers::blocking;
 use crate::error::{CmdResult, CommandError};
 use crate::problems::FileProblemItem;
 use crate::requests::{Requests, chosen_files};
+use crate::sends::Sends;
 
 /// What was read last, until it is written or let go.
 #[derive(Clone, Default)]
@@ -459,7 +460,9 @@ pub async fn import_postman(
     secrets: SecretsGoItem,
     reading: State<'_, ReadImport>,
     requests: State<'_, Requests>,
+    sends: State<'_, Sends>,
 ) -> CmdResult<ImportedItem> {
+    let client = sends.client().clone();
     let (reading, requests) = (reading.inner().clone(), requests.inner().clone());
     blocking(move || {
         let import = reading.of(turn).ok_or(CommandError::NothingRead)?;
@@ -472,6 +475,7 @@ pub async fn import_postman(
             &EnvironmentsFolder::personal(&personal),
             secrets.into(),
             keychain.as_ref(),
+            &client,
         )?;
         reading.forget(turn);
         Ok(ImportedItem {

@@ -646,9 +646,18 @@ fn a_new_environment_is_not_made_where_a_link_is() {
     if !link_elsewhere(&link) {
         return;
     }
-    assert_eq!(folder.create("Copy").unwrap(), "copy-2");
+    assert_eq!(
+        folder.create("Copy", &crate::send::Client::new()).unwrap(),
+        "copy-2"
+    );
     let keychain = person.keychain.as_ref();
-    let copy = folder.duplicate("e", "Copy", SecretsInCopy::Left, keychain);
+    let copy = folder.duplicate(
+        "e",
+        "Copy",
+        SecretsInCopy::Left,
+        keychain,
+        &crate::send::Client::new(),
+    );
     assert_eq!(copy.unwrap(), "copy-3");
     assert!(is_link(&link));
 }

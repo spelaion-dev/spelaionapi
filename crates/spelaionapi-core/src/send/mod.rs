@@ -280,6 +280,14 @@ impl Client {
         self.shared.cookies.keep_no_more(environment)
     }
 
+    /// Leaves nothing of the cookies of an environment, kept or not: its key can be that of one that
+    /// is gone, which nobody deleted here. While what is kept cannot be deleted, all is as it was.
+    pub(crate) fn forget_cookies(&self, environment: &str) -> Result<(), KeptProblem> {
+        self.keep_cookies_no_more(environment)?;
+        self.shared.cookies.clear(&Some(environment.to_owned()));
+        Ok(())
+    }
+
     /// Leaves the cookies that are kept to the program that starts now, in place of this one, which
     /// writes none after. It takes some seconds at most: a keychain that asks the person does not
     /// stop the app from starting again.

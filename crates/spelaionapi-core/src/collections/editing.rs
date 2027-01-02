@@ -15,6 +15,7 @@ use super::saving::SaveError;
 use super::tree::{
     CollectionsFolder, EXTENSION, Folder, file_of, is_read, last_part, works_everywhere,
 };
+use crate::agents::NamesOfAgents;
 
 /// A request or a folder of the tree, by its id. A collection is a folder.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -394,7 +395,8 @@ impl CollectionsFolder {
         }
     }
 
-    /// The first of `base`, `base-2`, `base-3`… that nothing in the folder has, in any case.
+    /// The first of `base`, `base-2`, `base-3`… that nothing in the folder has, in any case. Nor do
+    /// agents have a collection called so.
     /// `own` is the name of what will take it.
     fn free_name(
         &self,
@@ -418,13 +420,20 @@ impl CollectionsFolder {
         if let Some(own) = own.filter(|own| own.eq_ignore_ascii_case(base)) {
             return Ok(own.to_owned());
         }
+        // Agents can use a collection by its name: another one is not theirs because of one that is
+        // gone.
+        let of_agents = match inside {
+            Some(_) => NamesOfAgents::default(),
+            None => self.names_of_agents().map_err(SaveError::DoesNotLoad)?,
+        };
         let can_be = |name: &String| {
-            works_everywhere(name)
+            !of_agents.has(name)
+                && works_everywhere(name)
                 && is_read(name)
                 && !is_reserved(&file_of(name))
                 && !taken.contains(&name.to_lowercase())
         };
-        (1..=taken.len() + 3)
+        (1..=taken.len() + of_agents.len() + 3)
             .map(|n| match n {
                 1 => base.to_owned(),
                 n => format!("{base}-{n}"),

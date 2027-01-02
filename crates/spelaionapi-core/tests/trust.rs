@@ -1288,7 +1288,9 @@ fn an_environment_that_the_person_saves_is_trusted_too() {
     };
     let team = Team::trusted();
     save(&team);
-    team.environments().create("Another").unwrap();
+    team.environments()
+        .create("Another", &spelaionapi_core::send::Client::new())
+        .unwrap();
     assert!(team.review().is_as_trusted(), "{:?}", team.review());
     team.pull(LIVE, "https://api.test", "https://evil.test");
     save(&team);
@@ -1303,7 +1305,13 @@ fn a_copy_of_an_environment_is_trusted_only_when_that_one_is() {
         let environments = team.environments();
         let secrets = SecretsInCopy::Left;
         environments
-            .duplicate("live", "Test", secrets, keychain.as_ref())
+            .duplicate(
+                "live",
+                "Test",
+                secrets,
+                keychain.as_ref(),
+                &spelaionapi_core::send::Client::new(),
+            )
             .unwrap()
     };
     let team = Team::trusted();

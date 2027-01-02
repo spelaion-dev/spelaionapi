@@ -340,8 +340,13 @@ pub async fn open_environment(id: String) -> CmdResult<EnvironmentSaysItem> {
 /// Makes a new one with nothing in it, and answers with its id: in the team's folder `inside`, or
 /// with `null` one of the person's.
 #[command]
-pub async fn create_environment(name: String, inside: Option<String>) -> CmdResult<String> {
-    blocking(move || Ok(folders()?.create_environment(inside.as_deref(), &name)?)).await
+pub async fn create_environment(
+    name: String,
+    inside: Option<String>,
+    sends: State<'_, Sends>,
+) -> CmdResult<String> {
+    let client = sends.client().clone();
+    blocking(move || Ok(folders()?.create_environment(inside.as_deref(), &name, &client)?)).await
 }
 
 /// The secret that the person typed for a variable. It has no `Debug`.

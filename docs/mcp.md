@@ -39,9 +39,10 @@ own_environment = true
   In a network folder, a junction that goes out of what is shared is not followed, nor is a disk
   that is mounted there.
 - The environment needs `hosts`: with none, an agent sends nothing in it.
-- The app gives no new environment a name that is written here for its folder, in capitals or not,
-  and makes a `dev-2` instead: agents do not have a new one because another that is gone was called
-  so. While this file does not load it makes none, and says why.
+- The app gives no new environment or collection a name that is written here for its folder, in
+  capitals or not, and makes a `dev-2` instead: agents do not have a new one because another that is
+  gone was called so. A collection that is renamed is a new one too, and so is a folder that becomes
+  one. While this file does not load it makes none, and says why.
 - The file is read again at every call, so a change counts at once. One that does not load gives
   nothing to anybody, and each call says why.
 - No file of a repository can say any of this.

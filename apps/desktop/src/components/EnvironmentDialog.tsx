@@ -345,7 +345,8 @@ export function EnvironmentDialog({
       <div className="field">
         <span className="field-label">{t("environment.variables")}</span>
         <VariablesTable form={form} missing={missing} onChange={setForm} />
-        {lacking.length > 0 && <p className="dialog-warning">{t("environment.missing", { names: lacking.join(", ") })}</p>}
+        {/* Known only once the keychain answers: it is there from the start, to be read aloud. */}
+        <div role="status">{lacking.length > 0 && <p className="dialog-warning">{t("environment.missing", { names: lacking.join(", ") })}</p>}</div>
         {wrong !== null && (
           <p className="field-error" role="alert">
             {wrong}
