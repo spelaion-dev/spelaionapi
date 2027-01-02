@@ -159,11 +159,12 @@ mod tests {
             &whole,
             r"\\server\share\a.png",
             "a b.png:stream",
-            "nul",
         ] {
             let outside = Err(NoPicture::File(BodyFileProblem::Outside));
             assert_eq!(of("shop", file), outside, "{file}");
         }
+        // A device on Windows, and a file that is not there on the others.
+        assert!(matches!(of("shop", "nul"), Err(NoPicture::File(_))));
         let not_there = Err(NoPicture::File(BodyFileProblem::NotThere));
         assert_eq!(of("shop", "b.png"), not_there);
         assert!(of("", "shop/a b.png").is_err());
