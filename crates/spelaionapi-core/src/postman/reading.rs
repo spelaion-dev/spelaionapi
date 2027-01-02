@@ -405,25 +405,38 @@ pub(crate) fn put_together(
     environments: &[Value],
 ) -> Result<Import, NotPostman> {
     let (reader, nothing) = (Reader::default(), Shared::default());
-    let all = read(reader, collections, environments, nothing, &BTreeSet::new())?;
+    let marked = Marked {
+        sensitive: &BTreeSet::new(),
+        made_of: &BTreeMap::new(),
+    };
+    let all = read(reader, collections, environments, nothing, marked)?;
     imported(all)
 }
 
 /// The same, of what another program's files say, written as Postman's: a folder can have
 /// headers, and what is sent, how long to wait. `shared` is what others have too, and what is a
-/// secret waits for them. `sensitive` is what was in the place of a credential, also when it is
-/// not in `collections`.
+/// secret waits for them.
 pub(crate) fn read_more(
     collections: &[Value],
     environments: &[Value],
     shared: Shared,
-    sensitive: &BTreeSet<Sensitive>,
+    marked: Marked<'_>,
 ) -> Result<Arriving, NotPostman> {
     let reader = Reader {
         has_more: true,
         ..Reader::default()
     };
-    read(reader, collections, environments, shared, sensitive)
+    read(reader, collections, environments, shared, marked)
+}
+
+/// What another program's files say of what is a secret, that is not in what is written as
+/// Postman's.
+#[derive(Clone, Copy)]
+pub(crate) struct Marked<'a> {
+    /// What was in the place of a credential, also when it is not in the collections.
+    pub sensitive: &'a BTreeSet<Sensitive>,
+    /// The variables that each one that is worked out is made of.
+    pub made_of: &'a BTreeMap<String, BTreeSet<String>>,
 }
 
 /// What is read, before it is decided what is a secret.
@@ -471,7 +484,7 @@ fn read(
     collections: &[Value],
     environments: &[Value],
     mut shared: Shared,
-    sensitive: &BTreeSet<Sensitive>,
+    marked: Marked<'_>,
 ) -> Result<Arriving, NotPostman> {
     let mut theirs: Vec<(String, Rows)> = Vec::new();
     for says in environments {
@@ -525,9 +538,10 @@ fn read(
     for one in &collections {
         reader.note_used(one);
     }
-    for one in sensitive {
+    for one in marked.sensitive {
         reader.marks(one);
     }
+    reader.marks_what_is_given(marked.made_of);
     let uses = Uses::new(&reader.taken_out, reader.servers.clone());
     for (name, rows) in &mut own {
         for one in without_users(rows, &uses.servers) {
@@ -589,7 +603,10 @@ pub(crate) fn imported(arriving: Arriving) -> Result<Import, NotPostman> {
         return Err(NotPostman::TooLarge);
     }
     for one in &mut collections {
-        go_after_one_address(one);
+        go_after_one_address(one, &mut reader.work);
+    }
+    if reader.work.is_too_much() {
+        return Err(NotPostman::TooLarge);
     }
     for ((name, _), (found, without)) in own.into_iter().zip(all) {
         for one in without {

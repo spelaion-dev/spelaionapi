@@ -393,6 +393,24 @@ impl Reader {
         self.taken_out.marks(&one.with(value));
     }
 
+    /// Where something that is worked out is a credential, what it is `made_of` is one too.
+    pub fn marks_what_is_given(&mut self, made_of: &BTreeMap<String, BTreeSet<String>>) {
+        for (worked, uses) in made_of {
+            let Some(worked) = self.names.called(worked).cloned() else {
+                continue;
+            };
+            let uses = uses.iter().filter_map(|name| self.names.called(name));
+            let uses: Vec<String> = uses.cloned().collect();
+            self.work.adds(uses.iter().map(String::len).sum());
+            let taken_out = &mut self.taken_out;
+            for place in [&mut taken_out.credentials, &mut taken_out.named] {
+                if place.contains(&worked) {
+                    place.extend(uses.iter().cloned());
+                }
+            }
+        }
+    }
+
     /// Who sends it; `None` when what it is in says it.
     fn auth(&mut self, says: Option<&Value>, place: &[String]) -> Option<Auth> {
         let says = says.filter(|says| says.is_object())?;
@@ -748,8 +766,8 @@ fn start_and_path(address: &str) -> Option<(&str, &str)> {
 
 /// Gives the collection the `base_url` that most of its requests have, and writes them after it:
 /// here, what a folder says of who sends goes only to its own server. One that goes to another
-/// says it itself, as in Postman.
-pub(super) fn go_after_one_address(collection: &mut NewFolder) {
+/// says it itself, as in Postman. All that is said again counts as `work`.
+pub(super) fn go_after_one_address(collection: &mut NewFolder, work: &mut Work) {
     let mut times: BTreeMap<String, usize> = BTreeMap::new();
     let mut folders = vec![&*collection];
     while let Some(folder) = folders.pop() {
@@ -767,14 +785,35 @@ pub(super) fn go_after_one_address(collection: &mut NewFolder) {
         return;
     };
     let base = base.clone();
-    write_after(collection, &base, None, &[]);
+    write_after(collection, &base, None, &[], work);
     collection.says.base_url = Some(base);
 }
 
-fn write_after(folder: &mut NewFolder, base: &str, above: Option<&Auth>, headers: &[Row]) {
+fn write_after(
+    folder: &mut NewFolder,
+    base: &str,
+    above: Option<&Auth>,
+    headers: &[Row],
+    work: &mut Work,
+) {
     let given = folder.says.auth.clone().or_else(|| above.cloned());
+    let letters = |rows: &[Row]| {
+        let one = |row: &Row| {
+            let texts = [&row.value, &row.description].into_iter().flatten();
+            row.name.len() + texts.map(String::len).sum::<usize>()
+        };
+        rows.iter().map(one).sum::<usize>()
+    };
+    if work.adds(letters(headers) + letters(&folder.says.headers)) {
+        return;
+    }
     let mut headers = but_of(headers, &folder.says.headers);
     headers.extend(folder.says.headers.iter().cloned());
+    let of_headers = letters(&headers);
+    let of_auth: usize = texts_of_auth(given.as_ref())
+        .into_iter()
+        .map(str::len)
+        .sum();
     for NewRequest { says, .. } in &mut folder.requests {
         let Some((start, path)) = start_and_path(&says.url) else {
             continue;
@@ -784,6 +823,10 @@ fn write_after(folder: &mut NewFolder, base: &str, above: Option<&Auth>, headers
                 says.url = path.to_owned();
             }
             continue;
+        }
+        // The rows are only looked at, but for those that are written again.
+        if work.adds(of_headers + of_auth * AGAIN) {
+            return;
         }
         if says.auth.is_none() {
             says.auth = given.clone().filter(|auth| *auth != Auth::None);
@@ -796,10 +839,13 @@ fn write_after(folder: &mut NewFolder, base: &str, above: Option<&Auth>, headers
             .map(|row| row.name.to_lowercase())
             .collect();
         its_own.retain(|row| kept.contains(&row.name.to_lowercase()));
+        if work.adds(letters(&its_own) * AGAIN) {
+            return;
+        }
         says.headers.extend(its_own);
     }
     for inside in &mut folder.folders {
-        write_after(inside, base, given.as_ref(), &headers);
+        write_after(inside, base, given.as_ref(), &headers, work);
     }
 }
 

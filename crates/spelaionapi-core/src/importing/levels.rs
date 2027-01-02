@@ -42,6 +42,8 @@ pub(super) struct AsPostman {
     pub shared: Shared,
     /// What they have in the place of a credential, whether it is sent or not.
     pub sensitive: BTreeSet<Sensitive>,
+    /// What each variable of something that is worked out is made of.
+    pub made_of: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// What there is to tell of it, besides what `postman` says.
@@ -370,6 +372,9 @@ pub(super) fn as_postman(
         .collect();
     left_out.extend(walk.left_out);
     left_out.extend(walk.scopes.left_out);
+    let given = walk.scopes.given_as_secrets.iter();
+    let given = given.map(|name| Sensitive::Credential(format!("{{{{{name}}}}}")));
+    walk.sensitive.extend(given);
     let report = Report {
         left_out,
         shown: walk.scopes.shown,
@@ -379,6 +384,7 @@ pub(super) fn as_postman(
         environments,
         shared,
         sensitive: walk.sensitive,
+        made_of: walk.scopes.made_of,
     };
     Ok((says, report))
 }

@@ -839,6 +839,73 @@ fn a_credential_that_is_not_sent_is_in_no_file() {
     }
 }
 
+/// It is no more here, and what it was made of still is, in the files of the environments.
+#[test]
+fn what_a_credential_is_worked_out_of_is_one() {
+    let arrived = |says: Json, more: Json, folder_has: bool| {
+        let own = with(json!({ "folderId": "F" }), says);
+        let of_all = with(json!({ "shared": SECRET }), more);
+        let mut environments = vec![environment("Global", BASE, of_all)];
+        if folder_has {
+            environments[0] = environment("Global", BASE, json!({ "any": "1" }));
+            let own = environment("Own", ("folder", Some("F")), json!({ "shared": SECRET }));
+            environments.push(own);
+        }
+        let says = json!({ "folders": [folder("F", json!({}))], "environments": environments });
+        Arrived::of(&[&small(&[request(own)], says)])
+    };
+    let header = |name: &str, value: &str| json!({ "headers": [{ "name": name, "value": value }] });
+    let bearer = json!({ "authenticationType": "bearer", "authentication": { "token": "${[ f(a=shared) ]}" } });
+    let off = with(
+        bearer.clone(),
+        json!({ "authentication": { "token": "${[ f(a=shared) ]}", "disabled": true } }),
+    );
+    let body = json!({ "method": "POST", "bodyType": "application/json",
+        "body": { "text": "{\"password\": \"${[ hash.sha1(input=shared) ]}\"}" } });
+    let asked = json!({ "method": "GET", "bodyType": "graphql", "body": { "query": "{ a }",
+        "variables": "{\"password\": \"${[ shared ]}\"}" } });
+    for says in [
+        bearer,
+        off,
+        body,
+        asked,
+        header("Authorization", "Basic ${[ base64.encode(value=shared) ]}"),
+        header(
+            "Authorization",
+            "Basic ${[ base64.encode(value='u:${[ shared ]}') ]}",
+        ),
+        header("X-Api-Key", "${[ a(b=c(d=1, e=shared), f=true) ]}"),
+        header(
+            "X-Api-Key",
+            "${[ prompt.text(label='Key', defaultValue=shared) ]}",
+        ),
+        // Whatever it is for.
+        header("X-Any", "${[ hash.md5(input='a', password=shared) ]}"),
+        header("X-Any", "${[ a(token=b(c='-${[ shared ]}')) ]}"),
+        header("X-Any", "${[ 1password.item(token=shared, item='a') ]}"),
+    ] {
+        for folder_has in [false, true] {
+            println!("{says} {folder_has}");
+            arrived(says.clone(), json!({}), folder_has).keeps(SECRET);
+        }
+    }
+    // Through another variable, which can be made of it too.
+    let through = json!({ "worked": "${[ base64.encode(value=shared) ]}" });
+    arrived(header("X-Api-Key", "${[ worked ]}"), through.clone(), false).keeps(SECRET);
+    // What is no credential stays as it was.
+    for says in [
+        header("X-Any", "${[ hash.md5(input=shared) ]}"),
+        header("X-Any", "${[ worked ]}"),
+        header("X-Any", "${[ a(token='b', c=shared) ]}"),
+        header("X-Api-Key", "${[ a(b='shared') ]}"),
+        header("X-Api-Key", "${[ shared(b=nobody) ]}"),
+    ] {
+        let arrived = arrived(says.clone(), through.clone(), false);
+        let worth = arrived.worth("Shop", "shared");
+        assert_eq!(worth, Some((SECRET.into(), false)), "{says}");
+    }
+}
+
 /// Those that are on, of the nearest one that has any, in one header.
 #[test]
 fn several_cookies_are_sent_as_one() {

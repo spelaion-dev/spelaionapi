@@ -1,7 +1,7 @@
 //! What is written between braces in a text of Insomnia's: a variable (`{{ _.host }}`), or
 //! something that is worked out when it is sent (`{% uuid %}`, `{{ a | upper }}`).
 
-use crate::importing::{INSIDE, Piece};
+use crate::importing::{INSIDE, Piece, Used};
 
 /// `name` as a part of a variable's: what separates two of them is in none.
 pub(super) fn part_of_name(name: &str) -> String {
@@ -52,6 +52,7 @@ pub(super) fn pieces(text: &str) -> Vec<Piece> {
                     called: "expression".to_owned(),
                     shown: "{{ … }}".to_owned(),
                     whole: inside.to_owned(),
+                    uses: uses(inside),
                 },
                 Piece::Name,
             ),
@@ -127,19 +128,81 @@ fn tag(inside: &str) -> Piece {
         called: if name.is_empty() { "tag" } else { &name }.to_owned(),
         shown,
         whole: format!("% {inside}"),
+        uses: uses(&inside[name.len()..]),
     }
+}
+
+/// The variables that are in `inside`, which is worked out, and in its texts. It can have the name
+/// of something that is no variable: that one has no value.
+fn uses(inside: &str) -> Vec<Used> {
+    let mut found = Vec::new();
+    let mut rest = inside;
+    // A quote that ends nowhere starts nothing: it is not looked for again.
+    let mut endless: Vec<char> = Vec::new();
+    while let Some(letter) = rest.chars().next() {
+        if matches!(letter, '"' | '\'') && !endless.contains(&letter) {
+            let Some((says, after)) = string(&rest[1..], letter) else {
+                endless.push(letter);
+                continue;
+            };
+            rest = after;
+            // Each text that is in another is shorter.
+            for piece in pieces(&says) {
+                match piece {
+                    Piece::Name(name) => found.push(name),
+                    Piece::Worked { uses, .. } | Piece::Kept { uses, .. } => {
+                        found.extend(uses.into_iter().map(|one| one.name));
+                    }
+                    Piece::Text(_) | Piece::MadeUp { .. } | Piece::Braces => {}
+                }
+            }
+        } else if let Some((name, after)) = path(rest) {
+            found.extend(name);
+            rest = after;
+        } else {
+            // A number, or a name that is not one.
+            let word = rest.find(|c: char| !can_be_in_a_name(c));
+            let len = word.unwrap_or(rest.len()).max(letter.len_utf8());
+            rest = &rest[len..];
+        }
+    }
+    let one = |name| Used {
+        name,
+        is_secret: false,
+    };
+    found.into_iter().map(one).collect()
+}
+
+/// What `text` says until `quote`, and what is after it.
+fn string(text: &str, quote: char) -> Option<(String, &str)> {
+    let mut says = String::new();
+    let mut letters = text.char_indices();
+    while let Some((at, letter)) = letters.next() {
+        match letter {
+            '\\' => says.push(letters.next()?.1),
+            _ if letter == quote => return Some((says, &text[at + 1..])),
+            _ => says.push(letter),
+        }
+    }
+    None
 }
 
 /// `_.a.b`, `a.b`, `_['a']["b"]` and `a[0]`: the name that each is. `None` for all else.
 fn variable(inside: &str) -> Option<String> {
+    let (name, after) = path(inside)?;
+    name.filter(|_| after.is_empty())
+}
+
+/// The same, of what `text` starts with, and what is after it. It is no name when it is only `_`.
+fn path(text: &str) -> Option<(Option<String>, &str)> {
     let mut names = Vec::new();
-    let mut rest = inside;
+    let mut rest = text;
     let first = identifier(rest)?;
     rest = rest[first.len()..].trim_start();
     if first != "_" {
         names.push(first.to_owned());
     }
-    while !rest.is_empty() {
+    while rest.starts_with(['.', '[']) {
         if let Some(after) = rest.strip_prefix('.') {
             let after = after.trim_start();
             let name = identifier(after)?;
@@ -161,12 +224,17 @@ fn variable(inside: &str) -> Option<String> {
         names.push(part_of_name(name));
         rest = after.trim_start().strip_prefix(']')?.trim_start();
     }
-    (!names.is_empty()).then(|| names.join(&INSIDE.to_string()))
+    let name = (!names.is_empty()).then(|| names.join(&INSIDE.to_string()));
+    Some((name, rest))
+}
+
+fn can_be_in_a_name(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '$')
 }
 
 fn identifier(text: &str) -> Option<&str> {
-    let can_be = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
-    let len = text.find(|c: char| !can_be(c)).unwrap_or(text.len());
+    let len = text.find(|c: char| !can_be_in_a_name(c));
+    let len = len.unwrap_or(text.len());
     let starts_well = text.starts_with(|c: char| !c.is_ascii_digit());
     (len > 0 && starts_well).then(|| &text[..len])
 }

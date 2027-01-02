@@ -30,8 +30,8 @@ use crate::collections::{FolderDefaults, Request};
 use crate::problem::FileProblem;
 
 pub(crate) use reading::{
-    Kind, LARGEST, agree, imported, is_true, kind_in, list, name_of, put_together, read_file,
-    read_more, text_of,
+    Kind, LARGEST, Marked, agree, imported, is_true, kind_in, list, name_of, put_together,
+    read_file, read_more, text_of,
 };
 pub use reading::{NotPostman, NotRead, read_postman, read_postman_files};
 pub(crate) use secret_places::{

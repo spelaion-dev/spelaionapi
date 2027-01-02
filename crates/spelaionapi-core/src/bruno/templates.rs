@@ -46,6 +46,7 @@ pub(super) fn pieces(text: &str) -> Vec<Piece> {
                 ),
                 shown: for_people(&format!("{{{{{name}}}}}")),
                 whole: name.clone(),
+                uses: Vec::new(),
             },
             None => Piece::Name(name),
         });
@@ -146,6 +147,7 @@ mod tests {
             called: "prompt.Your PIN".to_owned(),
             shown: "{{?Your PIN}}".to_owned(),
             whole: "?Your PIN".to_owned(),
+            uses: Vec::new(),
         };
         assert_eq!(pieces("{{?Your PIN}}"), [asked]);
     }

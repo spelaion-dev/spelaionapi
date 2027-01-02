@@ -33,7 +33,7 @@ pub(crate) use levels::{
     Written,
 };
 pub(crate) use order::{Key, Sequence};
-pub(crate) use scopes::{INSIDE, Named, Piece, Variable, Variables};
+pub(crate) use scopes::{INSIDE, Named, Piece, Used, Variable, Variables};
 
 use crate::openapi::{Choices, Described};
 use crate::postman::{Import, Kind, NotPostman, NotRead, kind_in, put_together, read_file};

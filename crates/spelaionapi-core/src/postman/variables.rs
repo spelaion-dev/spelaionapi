@@ -63,7 +63,7 @@ impl Names {
     }
 
     /// What `name` is called here already.
-    fn called(&self, name: &str) -> Option<&String> {
+    pub fn called(&self, name: &str) -> Option<&String> {
         let own = self.own(name).map(|(number, _)| *number);
         self.ours.get(&(own, name.to_owned()))
     }

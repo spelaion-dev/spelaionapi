@@ -704,6 +704,42 @@ fn a_credential_that_is_not_sent_is_in_no_file() {
 }
 
 /// What a variable is worth is more than one part of a path there, and one here.
+/// It is no more here, and what it was made of still is, in the files of the environments.
+#[test]
+fn what_a_credential_is_worked_out_of_is_one() {
+    let base = |data: Json| {
+        json!({ "_id": "s", "_type": "environment", "parentId": "e", "name": "Test",
+            "data": data })
+    };
+    let header =
+        |name: &str, value: &str| request(json!({ "headers": [{ "name": name, "value": value }] }));
+    for value in [
+        "Basic {% base64 'encode', 'normal', _.shared %}",
+        "Basic {% base64 'encode', 'normal', shared %}",
+        "Basic {% base64 'encode', 'normal', 'u:{{ _.shared }}' %}",
+        "Basic {% base64 'encode', 'normal', 'it\\'s {{ _.shared | upper }}' %}",
+        "Bearer {{ _.shared | trim }}",
+        "Bearer {{ 1 ~ ('a' ~ shared) }}",
+        "Bearer {{ worked }}",
+    ] {
+        let data = json!({ "shared": SECRET, "worked": "{{ _.shared | trim }}" });
+        println!("{value}");
+        Arrived::of(&[&small(&[base(data), header("Authorization", value)])]).keeps(SECRET);
+    }
+    let data = json!({ "of": { "it": SECRET } });
+    let value = "{{ _.of['it'] | trim }}";
+    Arrived::of(&[&small(&[base(data), header("X-Api-Key", value)])]).keeps(SECRET);
+    for (name, value) in [
+        ("X-Any", "{{ _.shared | trim }}"),
+        ("X-Api-Key", "{% a 'shared' %}"),
+        ("X-Api-Key", "{% shared 'a' %}"),
+    ] {
+        let all = [base(json!({ "shared": SECRET })), header(name, value)];
+        let worth = Arrived::of(&[&small(&all)]).worth("Test", "shared");
+        assert_eq!(worth, Some((SECRET.into(), false)), "{name}: {value}");
+    }
+}
+
 #[test]
 fn a_variable_with_a_path_in_it_is_sent_as_it_was() {
     let part = |id: &str, name: &str, data: Json| json!({ "_id": id, "_type": "environment", "parentId": "e", "name": name, "data": data });
@@ -715,7 +751,7 @@ fn a_variable_with_a_path_in_it_is_sent_as_it_was() {
     };
     let arrived = Arrived::of(&[&small(&[
         json!({ "_id": "f", "_type": "request_group", "parentId": "w", "name": "F",
-            "environment": { "api": "{{ version }}/shop", "key": SECRET } }),
+            "environment": { "api": "{{ version }}/shop", "key": SECRET, "token": "v2/a-token" } }),
         part(
             "x",
             "X",
@@ -734,6 +770,7 @@ fn a_variable_with_a_path_in_it_is_sent_as_it_was() {
         one("Part", "{{ host }}/{{ one }}/:id"),
         one("After", "{{ host }}/:id/{{ version }}"),
         one("Secret", "{{ host }}/{{ key }}/{{ version }}"),
+        one("Slash", "{{ host }}/{{ token }}"),
     ])]);
     for (environment, name, address) in [
         (
@@ -750,11 +787,18 @@ fn a_variable_with_a_path_in_it_is_sent_as_it_was() {
         ("X", "Two", "a.example/orders%3Fsize%3D1?page=2"),
         ("X", "After", "a.example/a%2Frest%2Fv1%2Fshop/rest%2Fv1"),
         ("X", "Secret", &format!("a.example/{SECRET}/rest%2Fv1")),
+        // What an address starts with is in clear, so a secret is never in it.
+        ("X", "Slash", "a.example/v2%2Fa-token"),
     ] {
         let sent = arrived.sends(environment, &format!("Small/F/{name}"));
         assert_eq!(sent, format!("GET http://{address}\n"), "{environment}");
     }
-    for (name, variable) in [("After", "version"), ("Secret", "version"), ("Two", "all")] {
+    for (name, variable) in [
+        ("After", "version"),
+        ("Secret", "version"),
+        ("Slash", "token"),
+        ("Two", "all"),
+    ] {
         let what = What::PathVariable(variable.into());
         arrived.tells(&format!("Small/F/{name}"), &what);
     }
@@ -956,6 +1000,7 @@ fn is_one_for_every_collection(format: fn([String; 2]) -> String) {
     let as_server = vec![request(json!({ "url": "http://{{ _.plain }}/x" }))];
     let uses = [
         vec![with_token("{{ _.plain }}")],
+        vec![with_token("{{ _.plain | trim }}")],
         in_header.clone(),
         // Through another of all, one of its own, and one of a folder.
         vec![with_token("{{ _.whole }}")],
