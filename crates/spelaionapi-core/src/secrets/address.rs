@@ -58,6 +58,22 @@ static BEFORE_HALF: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(?i:(?:(?:(?:h?t)?t)?p)?s?:)?[/\\\t\r\n]*").expect("a regular expression")
 });
 
+/// The same, with what the computer gives to it in between: `${env:NAME}/a.test`.
+static BEFORE_HALF_WITH_REFERENCES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^[\s\x00-\x20]*(?i:(?:(?:(?:h?t)?t)?p)?s?:)?(?:[/\\\s\x00-\x20]*\$\{[^{}]*\})+[/\\\s\x00-\x20]*",
+    )
+    .expect("a regular expression")
+});
+
+/// Past what is before the server in `text`, which a variable gives to one, when each
+/// `${env:NAME}` there is worth nothing: `https://${env:NAME}/a.test` goes to `a.test` then. 0: it
+/// has none there.
+pub(crate) fn start_after_references(text: &str) -> usize {
+    let before = BEFORE_HALF_WITH_REFERENCES.find(text);
+    before.map_or(0, |before| before.end())
+}
+
 /// Where the server of `text` is, with who sends to it, when it has one.
 pub(crate) fn server_in(text: &str, kind: Kind) -> Option<Range<usize>> {
     let before = BEFORE_SERVER.find(text).map(|before| before.end());
