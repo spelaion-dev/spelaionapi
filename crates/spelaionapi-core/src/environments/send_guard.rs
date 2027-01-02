@@ -88,8 +88,7 @@ impl OpenEnvironment {
     /// Keeps its cookies after closing the app, encrypted (ADR-018). One that asks before any send
     /// asks before this too, unless the person `said_yes`. It can wait for the keychain.
     pub fn keep_cookies(&self, client: &Client, said_yes: bool) -> Result<Keeping, KeptProblem> {
-        let asks = self.kind.as_ref().map(|kind| kind.asks);
-        if asks.unwrap_or_default() != Asks::default() && !said_yes {
+        if asks_of(self) != Asks::default() && !said_yes {
             return Ok(Keeping::Asks);
         }
         client.keep_cookies(self.key())?;
@@ -97,10 +96,15 @@ impl OpenEnvironment {
     }
 }
 
+/// When `environment` asks before a send.
+pub(super) fn asks_of(environment: &OpenEnvironment) -> Asks {
+    let asks = environment.kind.as_ref().map(|kind| kind.asks);
+    asks.unwrap_or_default()
+}
+
 /// What is ready to be sent, or the question that has it.
 pub(super) fn guard(ready: Ready, environment: OpenEnvironment) -> Step {
-    let asks = environment.kind.as_ref().map(|kind| kind.asks);
-    match why_to_ask(asks.unwrap_or_default(), ready.outgoing()) {
+    match why_to_ask(asks_of(&environment), ready.outgoing()) {
         None => Step::Ready(Box::new(ready)),
         Some(why) => Step::Ask(Box::new(Question {
             ready,
@@ -110,7 +114,7 @@ pub(super) fn guard(ready: Ready, environment: OpenEnvironment) -> Step {
     }
 }
 
-fn why_to_ask(asks: Asks, outgoing: &Outgoing) -> Option<Why> {
+pub(super) fn why_to_ask(asks: Asks, outgoing: &Outgoing) -> Option<Why> {
     let Asks {
         before_changes,
         before_every_send,

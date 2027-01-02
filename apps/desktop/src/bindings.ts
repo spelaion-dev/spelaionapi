@@ -521,6 +521,13 @@ export type AskedSendItem_Serialize = {
 	next: NextItem_Serialize,
 };
 
+/**  What a guarded environment asks before it goes. */
+export type AsksFirstItem = 
+/**  As the question says it. */
+{ kind: "always"; why: WhyAskItem; to: string } | 
+/**  Only if the file of its GraphQL document has a mutation. */
+{ kind: "ifMutation" };
+
 /**  How a request says who sends it. It may hold a secret: it has no `Debug`. */
 export type AuthItem = AuthItem_Serialize | AuthItem_Deserialize;
 
@@ -2439,6 +2446,7 @@ export type PreviewItem_Deserialize = {
 	address: PieceItem_Deserialize[],
 	headers: HeaderShownItem_Deserialize[],
 	body: PieceItem_Deserialize[],
+	asks?: AsksFirstItem | null,
 };
 
 export type PreviewItem_Serialize = {
@@ -2446,6 +2454,7 @@ export type PreviewItem_Serialize = {
 	address: PieceItem_Serialize[],
 	headers: HeaderShownItem_Serialize[],
 	body: PieceItem_Serialize[],
+	asks: AsksFirstItem | null,
 };
 
 /**  Why a file did not load. */

@@ -1196,6 +1196,8 @@
     "nothingLacking": "Nothing is missing in any of them."
   },
   "preview": {
+    "asks": "It is asked about before it goes. {{why}}",
+    "asksIfMutation": "It is asked about before it goes if its document has a mutation. The document is in a file, which is only read when it is sent.",
     "also": "Also sent",
     "givenBy": "From",
     "from": {

@@ -1318,6 +1318,7 @@ const steps = [
       await page.choose(request.sections, "preview");
       const seen = `document.querySelector('.tab-panel:not([hidden]) .answer-page')?.textContent`;
       await page.waitFor("what would be sent", `${seen}?.includes(${JSON.stringify(`${server.address}/guarded?token={{token}}`)}) && ${seen}.includes('User-Agent')`);
+      expect(await driver.evaluate("!document.querySelector('.tab-panel:not([hidden]) .preview-asks')"), "a read says that it is asked about");
       await page.accessible("what a request would send");
       await page.shot("50-preview-light");
       await page.choose(request.sections, "headers");
@@ -1337,6 +1338,12 @@ const steps = [
       expect(url === "/guarded?token=hunter2", `the server was asked for ${url}`);
 
       await chooseIn(".request-method", "DELETE");
+      await page.choose(request.sections, "preview");
+      const why = ask.why.changes.replace("{{method}}", "DELETE").replace("{{to}}", server.address);
+      await page.waitFor("that it will be asked about", `document.querySelector('.tab-panel:not([hidden]) .preview-asks')?.textContent === ${JSON.stringify(texts.en.preview.asks.replace("{{why}}", why))}`);
+      await page.accessible("what a request that is asked about would send");
+      await page.shot("50-preview-asks-light");
+      await page.choose(request.sections, "headers");
       await page.sendByCommand();
       await secret();
       await page.press("Enter");

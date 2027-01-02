@@ -52,7 +52,7 @@ pub(crate) use preparing::WithWords;
 pub use preparing::{
     NotSent, Ready, RequestOf, SavedRequest, SecretsAsked, Step, TypedSecret, Unsent,
 };
-pub use preview::{BodyPiece, HeaderShown, Piece, Preview};
+pub use preview::{AsksFirst, BodyPiece, HeaderShown, Piece, Preview};
 pub use reading::{EnvironmentProblem, InvalidEnvironment};
 pub use secret_values::{AskedSecret, Renamed, SecretOf, Shown, ValueError};
 pub(crate) use secret_values::{Texts, Values, texts_in};

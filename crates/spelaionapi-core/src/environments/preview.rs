@@ -11,7 +11,7 @@ use spelaion_files::secret_reading::SecretSources;
 
 use super::preparing::{NotSent, Unsent, check_hosts};
 use super::secret_values::{Values, values_without_secrets};
-use super::send_guard;
+use super::send_guard::{self, Why};
 use crate::collections::{Auth, Body, GraphQl, GraphQlDocument, Row, variable_names};
 use crate::graphql::IN_A_FILE;
 use crate::made_up::MadeUp;
@@ -37,6 +37,17 @@ pub struct Preview {
     /// As HTTP/1.1 has them, in their order. By HTTP/2 the names go in lower case.
     pub headers: Vec<HeaderShown>,
     pub body: Vec<BodyPiece>,
+    /// What its environment asks before it goes. `None`: nothing.
+    pub asks: Option<AsksFirst>,
+}
+
+/// What a guarded environment asks before a send, as far as it is known without sending.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AsksFirst {
+    /// As the question says it.
+    Always { why: Why, to: String },
+    /// Only if the file of its GraphQL document, which is not opened here, has a mutation.
+    IfMutation,
 }
 
 /// A piece of a text that is sent.
@@ -207,6 +218,18 @@ impl Unsent {
         if let Some(environment) = &self.environment {
             check_hosts(environment, &known, &sent.outgoing, sources)?;
         }
+        let asks = self.environment.as_ref().and_then(|environment| {
+            // The same that a send looks at.
+            let asks = send_guard::asks_of(environment);
+            match send_guard::why_to_ask(asks, &sent.outgoing) {
+                Some(why) => Some(AsksFirst::Always {
+                    why,
+                    to: sent.outgoing.to(),
+                }),
+                None => (asks.before_changes && words.has_document_in_file)
+                    .then_some(AsksFirst::IfMutation),
+            }
+        });
         let environment = self.environment.as_ref().map(|own| own.key());
         // The ones that were kept would go too. Of what is read for them, nothing is told.
         client.open_cookies(&environment);
@@ -236,6 +259,7 @@ impl Unsent {
             address,
             headers,
             body: body(&draft, &made, &words),
+            asks,
         })
     }
 }
