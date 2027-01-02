@@ -130,6 +130,20 @@ test("only what is in dev leaves a cache in main", () => {
   for (const when of saves) assert.equal(when, "${{ inputs.rehearsal != 'true' }}");
 });
 
+test("nothing is signed until each app was started on a computer of its own", () => {
+  const release = jobs("release").jobs;
+  const app = release.get("app");
+  // Both are built on Apple Silicon, where the one for Intel would run in Rosetta or not at all.
+  assert.match(app, /if: runner\.os == 'macOS' && matrix\.arch == 'arm64'\n(?:.*\n){4}.*start-on-mac\.sh "\$ARCH" "\$VERSION"$/m);
+  const intel = release.get("start-intel");
+  assert.match(intel, /^    needs: \[version, app\]$/m);
+  assert.match(intel, /^    runs-on: macos-[\w-]*intel$/m);
+  assert.match(intel, /^          name: installers-macOS Intel$/m);
+  assert.match(app, /^          - name: macOS Intel$/m);
+  assert.match(intel, /start-on-mac\.sh x86_64 "\$VERSION"$/m);
+  assert.doesNotMatch(intel, /^ +(?:if|continue-on-error):/m);
+});
+
 test("every kind of update that the app takes is signed, each one once", () => {
   const kinds = [...jobs("release").jobs.get("sign").match(/for kind in (.+); do/)[1].matchAll(/'\*([^']+)'/g)].map(([, end]) => end);
   const files = ["SpelaionAPI_1.2.3_x64-setup.exe", "SpelaionAPI_1.2.3_apple-silicon.app.tar.gz", "SpelaionAPI_1.2.3_intel.app.tar.gz", "SpelaionAPI_1.2.3_amd64.AppImage", "SpelaionAPI_1.2.3_amd64.deb", "SpelaionAPI-1.2.3-1.x86_64.rpm"];
@@ -151,7 +165,7 @@ test("the rules of the signing environment are checked before any job names it",
   assert.match(version, /^      actions: read$/m);
   assert.doesNotMatch(version, /continue-on-error|\|\| true/);
   assert.match(version, strict);
-  assert.match(release.get("sign"), /^    needs: \[version, app\]$/m);
+  assert.match(release.get("sign"), /^    needs: \[version, app, start-intel\]$/m);
 
   const check = jobs("update-key-check").jobs;
   assert.match(check.get("rules"), /^        run: node \.github\/scripts\/signing-environment\.mjs$/m);

@@ -4,7 +4,8 @@
 # signs it and publishes it.
 #
 # - Windows: an NSIS installer, per user (no administrator), in English and Spanish.
-# - macOS: a dmg for each architecture, built and checked on a Mac of its own; macOS 12 or later.
+# - macOS: a dmg for each architecture, both built on Apple Silicon and each checked on a Mac of
+#   its own; macOS 12 or later.
 # - Linux: an AppImage, a deb and an rpm, built on Ubuntu 22.04 so that they run on systems as
 #   old as it: a program needs the glibc that it was built with, or a newer one.
 #
@@ -44,6 +45,7 @@ on:
       - apps/cli/build.rs
       - apps/desktop/scripts/release.mjs
       - apps/desktop/scripts/start-in-container.sh
+      - apps/desktop/scripts/start-on-mac.sh
       - crates/spelaionapi-mcp/Cargo.toml
       - crates/spelaionapi-mcp/src/session.rs
       - crates/spelaionapi-system-proxy/Cargo.toml
@@ -182,11 +184,12 @@ jobs:
             platform: apple-silicon
             arch: arm64
           - name: macOS Intel
-            os: macos-26-intel
+            # GitHub's Macs with Intel take twice or three times as long, and at times more than
+            # the limit. Xcode builds for both.
+            os: macos-latest
             bundles: app,dmg
             target: x86_64-apple-darwin
             platform: intel
-            arch: x86_64
           - name: Linux
             os: ubuntu-22.04
             bundles: appimage,deb,rpm
@@ -337,49 +340,14 @@ jobs:
           for ($i = 0; $i -lt 30 -and ((Test-Path $app) -or (Test-Path $cli)); $i++) { Start-Sleep -Seconds 1 }
           if ((Test-Path $app) -or (Test-Path $cli)) { throw "The uninstaller left a program in $dir." }
           Write-Output "Uninstalled."
+      # The one for Intel is not started here: `start-intel` does it.
       - name: Install and start (macOS)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.arch == 'arm64'
         shell: bash
         env:
           ARCH: ${{ matrix.arch }}
           VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          dmg=$(ls dist/*.dmg)
-          mount="$RUNNER_TEMP/dmg"
-          # The dmg shows the license and asks to agree before it mounts, as it does for a
-          # person: the answer is yes.
-          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg" < <(yes) > /dev/null
-          test -d "$mount/SpelaionAPI.app" || { echo "::error::The dmg did not mount, or holds no SpelaionAPI.app."; exit 1; }
-          test -L "$mount/Applications" || { echo "::error::The dmg has no link to /Applications to drag the app onto."; exit 1; }
-          apps="$RUNNER_TEMP/Applications"
-          mkdir -p "$apps"
-          cp -R "$mount/SpelaionAPI.app" "$apps/"
-          hdiutil detach "$mount"
-          app="$apps/SpelaionAPI.app"
-          binary="$app/Contents/MacOS/$(defaults read "$app/Contents/Info" CFBundleExecutable)"
-          cli="$app/Contents/MacOS/spelaionapi"
-          test "$binary" != "$cli" || { echo "::error::The app starts the command line."; exit 1; }
-          for program in "$binary" "$cli"; do
-            archs=$(lipo -archs "$program")
-            test "$archs" = "$ARCH" || { echo "::error::$program is built for $archs, not for $ARCH."; exit 1; }
-          done
-          minimum=$(defaults read "$app/Contents/Info" LSMinimumSystemVersion)
-          test "$minimum" = "12.0" || { echo "::error::LSMinimumSystemVersion is $minimum, not 12.0."; exit 1; }
-          codesign --verify --deep --strict "$app"
-          codesign -dv "$app" 2>&1 | grep -E 'Signature|Authority|TeamIdentifier' || true
-          said=$("$cli" --version)
-          test "$said" = "spelaionapi $VERSION" || { echo "::error::The command line says '$said'."; exit 1; }
-          SPELAION_USER_DIR="$RUNNER_TEMP/personal" "$binary" > "$RUNNER_TEMP/app.log" 2>&1 &
-          pid=$!
-          sleep 20
-          if ! kill -0 "$pid" 2> /dev/null; then
-            cat "$RUNNER_TEMP/app.log"
-            wait "$pid" || echo "::error::The app ended by itself, with $?."
-            exit 1
-          fi
-          echo "Started. (Its window is not checked: a runner gives no access to the window list.)"
-          kill "$pid"
+        run: bash apps/desktop/scripts/start-on-mac.sh "$ARCH" "$VERSION"
       # The deb in Ubuntu 22.04 and Debian 13, the rpm in Fedora, the AppImage in an Ubuntu that
       # has no WebKitGTK: each in a new container, with only a virtual display added.
       - name: Install and start (Linux)
@@ -417,6 +385,31 @@ jobs:
             xdg-desktop-portal
           bash testing/system-proxy/agents-installed.sh dist/*.deb dist/*.AppImage
 
+  # What was built for Intel on Apple Silicon, on a Mac with Intel: the very file that is published.
+  start-intel:
+    name: Install and start · macOS Intel
+    needs: [version, app]
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installers-macOS Intel
+          path: dist
+      - name: Install and start
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          test "$(uname -m)" = x86_64 || { echo "::error::This Mac is $(uname -m), not x86_64."; exit 1; }
+          bash apps/desktop/scripts/start-on-mac.sh x86_64 "$VERSION"
+
   # The only job with the key of the updates. In a release it waits for a person, who approves it
   # in the run's page once every installer was built and started.
   #
@@ -426,7 +419,7 @@ jobs:
   # installer does not change when it is signed: the signature is a file beside it.
   sign:
     name: Sign the updates
-    needs: [version, app]
+    needs: [version, app, start-intel]
     env:
       PRODUCTION: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.version.outputs.tag != '' }}
     # Only a release: a rehearsal has no environment, and so none of its secrets.
