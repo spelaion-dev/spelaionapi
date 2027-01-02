@@ -249,12 +249,22 @@ impl<'a> Reader<'a> {
         names.map(asked).collect()
     }
 
-    /// What the document says of something, for people. `None` when it says nothing.
-    pub fn described(&mut self, text: Option<&str>) -> Result<Option<String>, TooMuch> {
+    /// What the document says of something, for people. `None` when it says nothing. What is
+    /// taken out of it is told: an ordinary word can be the name of a password.
+    pub fn described(
+        &mut self,
+        text: Option<&str>,
+        place: &[String],
+    ) -> Result<Option<String>, TooMuch> {
         let text = text.unwrap_or_default().trim();
         self.spend(text.len())?;
         self.clean(text)?;
-        let text = description(&text.replace("\r\n", "\n"), &self.taken_out.said);
+        let text = text.replace("\r\n", "\n");
+        let shown = description(&text, &self.taken_out.said);
+        if shown != text {
+            self.leave_out(place, What::DescriptionCut)?;
+        }
+        let text = shown;
         Ok((!text.is_empty()).then_some(text))
     }
 
@@ -275,7 +285,7 @@ impl<'a> Reader<'a> {
             self.leave_out(place, What::Row(self.shown(name)))?;
             return Ok(None);
         }
-        let about = self.described(about)?;
+        let about = self.described(about, place)?;
         let value = self.value(name, value, is_secret, place)?;
         Ok(Some(Row {
             name: name.to_owned(),

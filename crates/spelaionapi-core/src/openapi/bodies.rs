@@ -173,6 +173,7 @@ impl<'a> Reader<'a> {
                     as_fields(node),
                     &samples.secret,
                     chosen.get("encoding"),
+                    schema,
                     place,
                 )?,
             },
@@ -421,7 +422,7 @@ impl<'a> Reader<'a> {
             }
         }
         let mut parts = Vec::new();
-        for row in self.form(values, &samples.secret, None, place)? {
+        for row in self.form(values, &samples.secret, None, None, place)? {
             parts.push(self.part(row, media)?);
         }
         for name in files {
@@ -429,6 +430,7 @@ impl<'a> Reader<'a> {
             let row = self.form(
                 Fields::from_iter([(name, Node::Null)]),
                 &samples.secret,
+                None,
                 None,
                 place,
             )?;

@@ -24,6 +24,7 @@ function detailOf(t: Say, reason: Reason, what: PostmanWhatItem): string | null 
     case "certificate":
     case "proxy":
     case "bodyCut":
+    case "descriptionCut":
       return null;
     case "examples":
     case "checks":

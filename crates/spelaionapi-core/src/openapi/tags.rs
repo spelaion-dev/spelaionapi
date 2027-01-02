@@ -79,7 +79,7 @@ impl<'a> Reader<'a> {
                     let shown = shown.filter(|shown| !shown.trim().is_empty());
                     inside.push(named(shown.unwrap_or(name)));
                     let about = says.and_then(|tag| tag.text("description"));
-                    let about = self.described(about)?;
+                    let about = self.described(about, place)?;
                     let there = tags.about.entry(inside.clone()).or_default();
                     *there = there.take().or(about);
                 }

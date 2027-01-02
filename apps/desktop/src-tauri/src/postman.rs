@@ -247,6 +247,7 @@ pub enum PostmanWhatItem {
         name: String,
     },
     BodyCut,
+    DescriptionCut,
     OtherTag {
         name: String,
     },
@@ -314,6 +315,7 @@ impl From<&What> for PostmanWhatItem {
             What::NotThere(name) => Self::NotThere { name: own(name) },
             What::OtherBody(name) => Self::OtherBody { name: own(name) },
             What::BodyCut => Self::BodyCut,
+            What::DescriptionCut => Self::DescriptionCut,
             What::OtherTag(name) => Self::OtherTag { name: own(name) },
             What::OtherAuth(name) => Self::OtherAuth { name: own(name) },
             What::TokenAsked(name) => Self::TokenAsked { name: own(name) },

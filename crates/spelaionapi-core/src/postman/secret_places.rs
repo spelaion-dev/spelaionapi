@@ -15,8 +15,8 @@ use super::variables::{Names, named_in};
 use super::{NewVariable, Worth, text_of};
 use crate::collections::{around_variables, variable_names, variables_in};
 use crate::secrets::{
-    DEEPEST, Found, Said, by_shape, in_order, is_scheme, places_in_body_with, places_in_query_with,
-    places_in_text_with, places_in_value_with, places_in_variable, replaced,
+    DEEPEST, Found, Said, by_shape, in_order, in_tags, is_scheme, places_in_body_with,
+    places_in_query_with, places_in_text_with, places_in_value_with, places_in_variable, replaced,
 };
 
 /// What a file has in the place of a credential. The variables that are there are a secret whether
@@ -555,6 +555,7 @@ pub(crate) fn description(text: &str, said: &Said) -> String {
         "\\".repeat(marks[0].len())
     });
     found.extend(places_in_text_with(&plain, said));
+    found.extend(in_tags(text, said));
     // What is left to a variable, or is nothing but marks, is no secret.
     found.retain(|one| {
         let place = plain[one.at.clone()].replace('\\', "");

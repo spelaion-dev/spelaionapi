@@ -406,9 +406,15 @@ impl<'a> Reader<'a> {
                 one.is_true("required") && (is_written || required.contains(name.as_str()));
             let about = schema.and_then(|says| says.text("description"));
             let fields = Fields::from_iter([(name, value)]);
-            for mut row in self.form(fields, &secret, says.get("encoding"), place)? {
-                row.enabled = is_required;
-                row.description = self.about_row(about)?;
+            for mut row in self.form(
+                fields,
+                &secret,
+                says.get("encoding"),
+                says.get("schema"),
+                place,
+            )? {
+                row.enabled &= is_required;
+                row.description = self.about_row(about, place)?;
                 self.ask_for(&mut row, is_secret);
                 made.push(row);
             }
@@ -417,7 +423,7 @@ impl<'a> Reader<'a> {
         if let Some(first) = made.first_mut()
             && first.description.is_none()
         {
-            first.description = self.about_row(one.text("description"))?;
+            first.description = self.about_row(one.text("description"), place)?;
         }
         Ok(made)
     }
@@ -472,7 +478,7 @@ impl<'a> Reader<'a> {
         };
         let schema = one.get("schema").or_else(|| media?.get("schema"));
         let mut samples = Samples::new(self.documents, false, LARGEST);
-        let mut has_one = false;
+        let mut is_as_sent = false;
         let mut value = match one.get("example").or_else(|| media?.get("example")) {
             Some(own) => samples.copy(own.node),
             None => None,
@@ -488,12 +494,9 @@ impl<'a> Reader<'a> {
                         // The one of its type is without the name.
                         Some(Node::Text(text)) if is_written && own.is_some() => {
                             let value = as_a_value(one, &text);
-                            match &value {
-                                Some(Node::Text(text)) if media.is_none() => {
-                                    has_one = self.has_one_together(one, text, place)?;
-                                }
-                                Some(_) => {}
-                                None => self.leave_part(place, "serializedValue")?,
+                            is_as_sent = value.is_some();
+                            if !is_as_sent {
+                                self.leave_part(place, "serializedValue")?;
                             }
                             value
                         }
@@ -515,7 +518,12 @@ impl<'a> Reader<'a> {
             Some(schema) => self.by_schema(value, schema, name, place)?,
             None => (value, false, BTreeSet::new()),
         };
-        is_secret |= has_one;
+        if let Some(Node::Text(text)) = &value
+            && media.is_none()
+        {
+            let style = Style::of(one, one.text("in") == Some("query"));
+            is_secret |= self.has_one_together(&style, name, text, schema, is_as_sent, place)?;
+        }
         // What is sent as a JSON is one text.
         let value = match value {
             Some(value @ (Node::List(_) | Node::Fields(_))) if media.is_some() => {
@@ -528,26 +536,30 @@ impl<'a> Reader<'a> {
         Ok((value, is_secret, names))
     }
 
-    /// Whether there is a secret in `text`, the value of the parameter `one` as it is sent, when it
-    /// is an object whose fields and values are one after another: `R,100,G,200`.
+    /// Whether there is a secret in `text`, the value of what is called `name`, when it is an object
+    /// whose fields and values are one after another: `R,100,G,200`. Of a text that is not
+    /// `as_sent`, only its `schema` says that it is an object: `password,name` can be a list.
     fn has_one_together(
         &mut self,
-        one: At<'a>,
+        style: &Style,
+        name: &str,
         text: &str,
+        schema: Option<At<'a>>,
+        as_sent: bool,
         place: &[String],
     ) -> Result<bool, TooMuch> {
-        let name = one.text("name").unwrap_or_default();
-        let style = Style::of(one, one.text("in") == Some("query"));
-        if style.explodes {
+        if style.explodes || !text.contains(style.between) {
             return Ok(false);
         }
-        let schema = match one.get("schema") {
+        let schema = match schema {
             Some(schema) => self.follow(schema, place)?,
             None => None,
         };
-        if schema.and_then(kind).is_some_and(|kind| kind != "object") {
+        let kind = schema.and_then(kind);
+        if kind.is_some_and(|kind| kind != "object") {
             return Ok(false);
         }
+        let by_name = as_sent || kind.is_some();
         // Where it is in a path, it can start with `.`, or with `;` and its name.
         let text = text.trim_start_matches(['.', ';']);
         let own = text.strip_prefix(name);
@@ -558,7 +570,9 @@ impl<'a> Reader<'a> {
         while !has_one && let (Some(field), Some(value)) = (pieces.next(), pieces.next()) {
             let pair = Node::Fields(Fields::from_iter([(field.to_owned(), Node::text(value))]));
             let is_known = schema.is_none_or(|schema| samples.mark(&pair, schema, name));
-            has_one = !is_known || !samples.secret.is_empty() || self.has_secret(name, &pair, true);
+            has_one = !is_known
+                || !samples.secret.is_empty()
+                || (by_name && self.has_secret(name, &pair, true));
         }
         // With a secret too: it was looked at the same.
         self.spend(samples.taken())?;
@@ -604,12 +618,13 @@ impl<'a> Reader<'a> {
         Ok((value, is_secret, samples.secret))
     }
 
-    /// The fields of a form, each of a value alone, or as `encoding` says.
+    /// The fields of a form that `schema` describes, each of a value alone, or as `encoding` says.
     pub fn form(
         &mut self,
         fields: Fields,
         secret: &BTreeSet<String>,
         encoding: Option<At<'a>>,
+        schema: Option<At<'a>>,
         place: &[String],
     ) -> Result<Vec<Row>, TooMuch> {
         let style = Style {
@@ -618,28 +633,48 @@ impl<'a> Reader<'a> {
             is_deep: false,
         };
         let mut rows = Vec::new();
+        // Read once, and only when it is needed.
+        let mut known = None;
         for (name, value) in fields {
             let is_said = |own: &At<'_>| {
                 let mut all = ["style", "explode", "allowReserved"].iter();
                 all.any(|field| own.get(field).is_some())
             };
             let own = encoding.and_then(|all| all.get(&name)).filter(is_said);
-            let is_secret = secret.contains(&name);
+            let mut is_secret = secret.contains(&name);
+            if let (Some(own), Node::Text(text), Some(schema)) = (own, &value, schema) {
+                let style = Style::of(own, true);
+                if !style.explodes && text.contains(style.between) {
+                    if known.is_none() {
+                        known = Some(self.fields_of(schema, place)?.fields);
+                    }
+                    let known = known.as_ref();
+                    let own = known.and_then(|known| known.get(name.as_str())).copied();
+                    is_secret |= self.has_one_together(&style, &name, text, own, false, place)?;
+                }
+            }
             let all = match (own, &value) {
                 (Some(own), value) => self.written(&Style::of(own, true), &name, value)?,
                 (None, Node::Fields(_)) => vec![Written {
                     value: value.plain(),
                     is_secret: self.has_secret(&name, &value, false),
-                    name,
+                    name: name.clone(),
                 }],
                 (None, value) => self.written(&style, &name, value)?,
             };
-            for row in all {
+            // Of an empty list or object nothing is sent: it is there all the same, turned off.
+            let is_sent = !all.is_empty();
+            let nothing = (!is_sent).then(|| Written {
+                name,
+                value: String::new(),
+                is_secret: false,
+            });
+            for row in all.into_iter().chain(nothing) {
                 let says = Says {
                     name: &row.name,
                     value: &row.value,
                     is_secret: is_secret || row.is_secret || secret.contains(&row.name),
-                    enabled: true,
+                    enabled: is_sent,
                     about: None,
                 };
                 rows.extend(self.row(says, place)?);
@@ -649,8 +684,12 @@ impl<'a> Reader<'a> {
     }
 
     /// What the document says of a row, in one line, as the table shows it.
-    fn about_row(&mut self, text: Option<&str>) -> Result<Option<String>, TooMuch> {
-        let text = self.described(text)?;
+    fn about_row(
+        &mut self,
+        text: Option<&str>,
+        place: &[String],
+    ) -> Result<Option<String>, TooMuch> {
+        let text = self.described(text, place)?;
         Ok(text.map(|text| text.split_whitespace().collect::<Vec<_>>().join(" ")))
     }
 
