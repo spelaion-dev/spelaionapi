@@ -18,7 +18,8 @@ use super::{Change, Said};
 use crate::collections::variable_names;
 use crate::secrets::keys::with_no_key;
 use crate::secrets::{
-    Hiding, Kind, is_secret_name, places_in_text, server_in, server_read_in, user_read_in,
+    Hiding, Kind, is_secret_name, places_in_text, server_in, server_read_in,
+    start_after_references, user_read_in,
 };
 
 /// What goes in place of a secret.
@@ -281,8 +282,11 @@ fn with_references(mut shown: String, text: &str) -> String {
 /// The variable `name` of an environment, which has a part in the server of an address: whole,
 /// whatever it is called, but for who sends it.
 pub(super) fn said_of_server(name: &str, text: &str) -> Said {
-    let shown = with_its_server(text, Kind::Server);
-    let shown = with_references(without_its_key(shown, Some(name)), text);
+    // What the computer gives is not known here, and may be nothing: what is after it can be the
+    // server then, though it reads as a path.
+    let (before, after) = text.split_at(start_after_references(text));
+    let shown = without_its_key(with_its_server(after, Kind::Server), Some(name));
+    let shown = with_references(format!("{before}{shown}"), text);
     let written = Value::String(shown.clone()).to_string();
     if shown == text {
         Said::Text(written)
@@ -774,6 +778,44 @@ mod tests {
         }
     }
 
+    /// What may be the server when the computer gives nothing, and no other secret for it.
+    #[test]
+    fn what_is_after_a_variable_of_the_computer_hides_only_secrets() {
+        let hook = "https://${env:HOST}/hooks/ghp_0123456789abcdefghij";
+        for (name, text, seen) in [
+            (
+                "a",
+                "${env:E}/token=x.evil.test/y",
+                "${env:E}/token=x.evil.test/y",
+            ),
+            (
+                "api_key",
+                "https://${env:E}\\${user.b}/token=x.evil.test?token=x",
+                "https://${env:E}\\${user.b}/token=x.evil.test?token=•••",
+            ),
+            (
+                "a",
+                "${env:E}/ana:7hunt@evil.test/token=x",
+                "${env:E}/•••@evil.test/token=•••",
+            ),
+            ("a", "${env:E}:7hunt@evil.test", "${env:E}:•••@evil.test"),
+            ("api_key", hook, "https://${env:HOST}/hooks/•••"),
+            // The server is before it, whatever it is worth.
+            (
+                "a",
+                "https://a.test/${env:E}/token=x",
+                "https://a.test/${env:E}/token=•••",
+            ),
+            // `$$` is a `$`.
+            ("a", "$${env:E}/token=x", "$${env:E}/token=•••"),
+        ] {
+            let (Said::Text(told) | Said::WithSecrets(told)) = said_of_server(name, text) else {
+                panic!("{text}");
+            };
+            assert_eq!(told, Value::String(seen.to_owned()).to_string(), "{text}");
+        }
+    }
+
     #[test]
     fn a_host_of_a_list_is_one_too() {
         for (field, kind) in [
@@ -797,10 +839,16 @@ mod tests {
             format!("https://a.test:{}/?token=x", "1{{a}}".repeat(30_000)),
             format!("https:// x@a.test/?{}", "token=x&".repeat(20_000)),
             format!("https:// {}a.test", "token=x@".repeat(20_000)),
+            format!("{}a.test", "${env:E}/".repeat(20_000)),
             format!("{}{}/a.test", " ".repeat(30_000), "}}".repeat(30_000)),
         ] {
             let shown = with_its_server(&text, Kind::Address);
             assert!(shown.contains("a.test") && !shown.contains("token=x"));
+            let said = said_of_server("a", &text);
+            let (Said::Text(shown) | Said::WithSecrets(shown)) = said else {
+                panic!("{said:?}");
+            };
+            assert!(shown.contains("a.test"));
         }
     }
 
@@ -953,13 +1001,24 @@ mod tests {
             ".x", KEY, KEY, JWT, NAMED, "?",
         ];
         // No file has an `@` in an address, and a variable can be worth one.
-        const WORTH: [&str; 26] = [
+        const WORTH: [&str; 28] = [
             "https://", "https://", "https:", "https:/", "http", "http", "https", "s", "s://", ":",
             ":/", "://", "/", "//", "\\", "\\", "\t", "", "x", KEY, JWT, NAMED, "x/", "@x.test",
-            "@x.test", FROM_HERE,
+            "@x.test", FROM_HERE, FROM_HERE, FROM_HERE,
         ];
         const FROM_HERE: &str = "${env:FROM_HERE}";
-        const IS_HERE: [&str; 4] = ["/home/ana", "\\Users\\ana", "x", "?"];
+        // One that is set can be worth nothing.
+        const IS_HERE: [&str; 9] = [
+            "/home/ana",
+            "\\Users\\ana",
+            "x",
+            "?",
+            "",
+            "",
+            "/",
+            "https:",
+            "https:/",
+        ];
         let worth: Vec<String> = random_texts(&WORTH, 4, 80_000).collect();
         let (mut alone, mut after_a_folder) = (0, 0);
         let is_here = IS_HERE.into_iter().cycle();

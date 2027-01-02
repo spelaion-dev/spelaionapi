@@ -22,7 +22,7 @@ use crate::collections::{
     Auth, Body, Content, GraphQl, GraphQlDocument, Piece, Row, pieces, variables_in,
 };
 
-pub(crate) use address::{Kind, server_in, server_read_in, user_read_in};
+pub(crate) use address::{Kind, server_in, server_read_in, start_after_references, user_read_in};
 
 /// What a secret of a known issuer looks like, whatever it is called.
 static SHAPES: LazyLock<Regex> = LazyLock::new(|| {
