@@ -80,6 +80,7 @@
 /crates/spelaionapi-core/src/mcp_clients/  @petilolz @frglez
 # Which program is written in them.
 /apps/desktop/src-tauri/src/agents.rs      @petilolz @frglez
+/apps/desktop/src-tauri/src/agents_access.rs  @petilolz @frglez
 
 # What the app's pages may do, and how the app updates itself.
 /apps/desktop/src-tauri/capabilities/    @petilolz @frglez

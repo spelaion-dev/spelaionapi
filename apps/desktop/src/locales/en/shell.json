@@ -896,7 +896,10 @@
     "historyNotKept": "What was sent is not in the history: {{detail}}",
     "historyNotDeleted": "What was to be deleted of the history is still there: {{detail}}",
     "audit": "What agents asked for could not be read: {{detail}}",
-    "clientNotSetUp": "{{client}} was not set up: {{detail}}"
+    "clientNotSetUp": "{{client}} was not set up: {{detail}}",
+    "accessDoesNotLoad": "What agents may use is not known, so they may use nothing, and nothing is changed: {{detail}}",
+    "notThereForAgents": "The collection or the environment is not there any more. Nothing was changed.",
+    "guardedFromAgents": "The environment asks before a send. Agents were not let use it."
   },
   "problems": {
     "at": "{{place}}: {{reason}}",
@@ -1728,7 +1731,6 @@
     "when": "When",
     "why": "Why",
     "intro": "AI agents can use your saved requests through spelaionapi mcp, which their program starts, also with this app closed.",
-    "access": "They can use nothing until you say which collection and in which environment, in this file:",
     "file": "Its file",
     "add": "Add to {{client}}",
     "replace": "Put it right in {{client}}",
@@ -1766,5 +1768,31 @@
       "antigravity": "Antigravity"
     },
     "program": "Program that runs your agent"
+  },
+  "agentsAccess": {
+    "title": "What agents may use",
+    "help": "Nothing, until you mark it. In an environment, an agent sees the requests of a collection and sends only the ones that read (GET, HEAD and OPTIONS), only to its hosts. A change counts at once. It is kept in this file of yours, which no repository can change:",
+    "search": "Search collections",
+    "noMatch": "No collection matches the search.",
+    "noCollections": "There are no collections yet.",
+    "noEnvironments": "There is no environment to use them in. Agents only send in one that has hosts.",
+    "own": "Your collections",
+    "team": "The team's, in {{name}}",
+    "yours": "{{name}} (yours)",
+    "nothingSent": {
+      "noHosts": "Nothing is sent for an agent in it: it has no hosts.",
+      "asksFirst": "Nothing is sent for an agent in it: it asks you before every send.",
+      "doesNotLoad": "Nothing is sent in it: its file does not load."
+    },
+    "given": "Agents may use {{collection}} in {{environment}}.",
+    "taken": "Agents may not use {{collection}} in {{environment}} any more.",
+    "ofNothing": "Written, but not found now",
+    "ofNothingHelp": "The folder is not open, or the collection or the environment is not there. If it comes back, agents may use it again.",
+    "written": "{{collection}} in {{environment}}",
+    "remove": "Remove",
+    "removeOf": "Remove {{collection}} in {{environment}}",
+    "askTitle": "Let agents use “{{collection}}” in “{{environment}}”?",
+    "askText": "It is an environment that asks before a send, or whose type is not known. Nobody is asked about what an agent sends: it only sends what reads, and only to the hosts of the environment, but what comes back is told to the agent.",
+    "askConfirm": "Let agents use it"
   }
 }

@@ -110,6 +110,9 @@ transition: every duration token is `0s` there, and a new one goes in that block
 - **Settings** is a floating dialog. A change applies and is saved as it is made: there is no
   Save button. Only what changed is saved, over the file as it is then: the person may have it open
   in an editor. What the core refuses is said at its field.
+- **What agents may use**, in Settings: a box for each environment under its collection. A guarded one
+  is asked about in the place of Settings, which comes back as it was. One where nothing would be sent
+  says why under its box.
 - **A newer version of the app** is said in a line over the workspace (`UpdateNotice`), which "Later"
   takes away until the app starts again, and in Settings. Installing it (`UpdateDialog`) says first what
   the person would lose, and starts only with their yes. A check that fails is said in Settings only.

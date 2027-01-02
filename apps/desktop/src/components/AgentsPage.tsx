@@ -2,11 +2,12 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { type CommandError_Serialize as CommandError, commands, type McpClientItem, type McpSetupItem, type SetupItem } from "../bindings";
 import { clientFileProblemText, errorText } from "../errorText";
+import { type AccessView, AgentsAccess } from "./AgentsAccess";
 import { Icon } from "./Icons";
 
-/** Settings' MCP agents: makes the program that runs an agent start `spelaionapi mcp`, showing first
+/** Settings' MCP agents: what they may use (`AgentsAccess`), and making the program that runs an agent start `spelaionapi mcp`, showing first
  *  what is written and where. The core writes it, and only when its button is pressed. */
-export function AgentsPage({ onShowCalls }: { onShowCalls: () => void }) {
+export function AgentsPage({ access, onAccess, onShowCalls }: { access: AccessView; onAccess: (change: Partial<AccessView>) => void; onShowCalls: () => void }) {
   const { t } = useTranslation("shell");
   const id = useId();
   const [setup, setSetup] = useState<McpSetupItem | null>(null);
@@ -80,10 +81,7 @@ export function AgentsPage({ onShowCalls }: { onShowCalls: () => void }) {
       <p className="settings-intro">{t("agents.intro")}</p>
       {alert}
       <div className="form">
-        <div className="field">
-          <span className="field-help">{t("agents.access")}</span>
-          <code className="agents-file">{setup.accessFile}</code>
-        </div>
+        <AgentsAccess file={setup.accessFile} view={access} onView={onAccess} />
         <div className="field settings-field">
           <label htmlFor={`${id}-client`}>{t("agents.program")}</label>
           <select

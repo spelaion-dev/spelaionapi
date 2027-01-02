@@ -345,6 +345,17 @@ export const commands = {
 	mcpSetup: () => typedError<McpSetupItem, CommandError_Serialize>(__TAURI_INVOKE("mcp_setup")),
 	/**  Makes `client` start our server, because the person asked for it. */
 	setUpClient: (client: McpClientItem) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("set_up_client", { client })),
+	/**  What agents may use now, and what they may be let use. */
+	agentsAccess: () => typedError<ForAgentsItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("agents_access")),
+	/**
+	 *  Lets agents use a collection in an environment. `was_asked`: the person said yes to that, once it
+	 *  was refused because the environment is guarded.
+	 */
+	giveAgentsAccess: (collection: string, environment: string, wasAsked: boolean) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("give_agents_access", { collection, environment, wasAsked })),
+	/**  Takes it back. It counts at once. */
+	takeAgentsAccess: (collection: string, environment: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("take_agents_access", { collection, environment })),
+	/**  Takes out what is written and is of nothing that is there. */
+	forgetAgentsAccess: (written: WrittenAccessItem_Deserialize) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("forget_agents_access", { written })),
 	/**  Reads a cURL command. With no `shell`, its quotes say whose it is. */
 	readCurl: (text: string, shell: ShellItem | null) => typedError<PastedItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("read_curl", { text, shell })),
 	/**
@@ -432,6 +443,9 @@ export const events = {
 /* Types */
 /**  An address can have a secret: `Debug` does not say it. */
 export type AddressItem = string;
+
+/**  What agents can do in an environment, once they are let. */
+export type AgentsInItem = "read" | "noHosts" | "asksFirst" | "doesNotLoad";
 
 /**  A whole answer without its body, which is read by `read_body`. */
 export type AnswerItem = AnswerItem_Serialize | AnswerItem_Deserialize;
@@ -834,6 +848,14 @@ export type CodeItem = {
 
 export type CodeLanguageItem = "python" | "javaScript" | "go" | "java" | "cSharp" | "php" | "ruby" | "kotlin" | "powerShell" | "swift" | "c" | "rust" | "dart" | "r" | "wget" | "httpie" | "http" | "agent";
 
+export type CollectionForAgentsItem = {
+	/**  Among all. */
+	id: string,
+	name: string,
+	/**  The ids of the environments that agents may use it in. */
+	given: string[],
+};
+
 export type ColumnItem = ColumnItem_Serialize | ColumnItem_Deserialize;
 
 export type ColumnItem_Deserialize = {
@@ -921,6 +943,15 @@ error: CommandError_Deserialize; problem: SecretProblemItem_Deserialize } |
 { kind: "profileInUse"; name: string; by: UsedByItem_Deserialize[] } | 
 /**  Nor is it copied. */
 { kind: "keychainDidNotAnswer"; problem: SecretProblemItem_Deserialize } | 
+/**
+ *  What agents may use is not known, so they may use nothing, or it was not changed: a file
+ *  does not load.
+ */
+{ kind: "accessDoesNotLoad"; problem: FileProblemItem_Deserialize } | 
+/**  Agents were let use nothing: the collection or the environment is not there any more. */
+{ kind: "notThereForAgents" } | 
+/**  Nor here, until the person is asked: the environment asks before a send. */
+{ kind: "guardedFromAgents" } | 
 /**  Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent. */
 { kind: "notAsked" } | 
 /**  The history could not be read or written. */
@@ -1040,6 +1071,15 @@ error: CommandError_Serialize; problem: SecretProblemItem_Serialize } |
 { kind: "profileInUse"; name: string; by: UsedByItem_Serialize[] } | 
 /**  Nor is it copied. */
 { kind: "keychainDidNotAnswer"; problem: SecretProblemItem_Serialize } | 
+/**
+ *  What agents may use is not known, so they may use nothing, or it was not changed: a file
+ *  does not load.
+ */
+{ kind: "accessDoesNotLoad"; problem: FileProblemItem_Serialize } | 
+/**  Agents were let use nothing: the collection or the environment is not there any more. */
+{ kind: "notThereForAgents" } | 
+/**  Nor here, until the person is asked: the environment asks before a send. */
+{ kind: "guardedFromAgents" } | 
 /**  Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent. */
 { kind: "notAsked" } | 
 /**  The history could not be read or written. */
@@ -1337,6 +1377,15 @@ export type EnvironmentColumnItem_Serialize = {
 	cells: { [key in string]: EnvironmentCellItem_Serialize },
 };
 
+export type EnvironmentForAgentsItem = {
+	/**  Among all. */
+	id: string,
+	name: string,
+	/**  It is the person's own. */
+	isPersons: boolean,
+	agents: AgentsInItem,
+};
+
 /**  An environment as it is named where it is chosen, and where it asks. */
 export type EnvironmentItem = EnvironmentItem_Serialize | EnvironmentItem_Deserialize;
 
@@ -1588,6 +1637,20 @@ export type FolderProblemItem_Serialize =
 { kind: "noReview" };
 
 export type FoldersByItem = "tag" | "path";
+
+export type ForAgentsItem = ForAgentsItem_Serialize | ForAgentsItem_Deserialize;
+
+export type ForAgentsItem_Deserialize = {
+	places: PlaceForAgentsItem_Deserialize[],
+	/**  What is of nothing that is there now. */
+	ofNothing: WrittenAccessItem_Deserialize[],
+};
+
+export type ForAgentsItem_Serialize = {
+	places: PlaceForAgentsItem_Serialize[],
+	/**  What is of nothing that is there now. */
+	ofNothing: WrittenAccessItem_Serialize[],
+};
 
 export type FormatItem = "json" | "xml";
 
@@ -2354,6 +2417,24 @@ export type PieceItem_Serialize = { kind: "text"; text: string } |
 { kind: "file"; path: string; 
 /**  In bytes. `null`: it is in another machine, which is asked only when it is sent. */
 length: number | null };
+
+export type PlaceForAgentsItem = PlaceForAgentsItem_Serialize | PlaceForAgentsItem_Deserialize;
+
+export type PlaceForAgentsItem_Deserialize = {
+	/**  The team's folder. `null`: the person's own. */
+	id?: string | null,
+	team?: string | null,
+	collections: CollectionForAgentsItem[],
+	environments: EnvironmentForAgentsItem[],
+};
+
+export type PlaceForAgentsItem_Serialize = {
+	/**  The team's folder. `null`: the person's own. */
+	id: string | null,
+	team: string | null,
+	collections: CollectionForAgentsItem[],
+	environments: EnvironmentForAgentsItem[],
+};
 
 /**  A place of a body. */
 export type PlaceItem = {
@@ -3606,6 +3687,25 @@ export type WorthItem_Serialize = { kind: "text"; text: string } |
 { kind: "none" } | 
 /**  The `${…}` of its text that are worth nothing. */
 { kind: "missing"; missing: string[] } | { kind: "userFile"; problem: FileProblemItem_Serialize };
+
+/**  Access as it is written in the file. */
+export type WrittenAccessItem = WrittenAccessItem_Serialize | WrittenAccessItem_Deserialize;
+
+/**  Access as it is written in the file. */
+export type WrittenAccessItem_Deserialize = {
+	folder?: string | null,
+	collection: string,
+	environment: string,
+	ownEnvironment: boolean,
+};
+
+/**  Access as it is written in the file. */
+export type WrittenAccessItem_Serialize = {
+	folder: string | null,
+	collection: string,
+	environment: string,
+	ownEnvironment: boolean,
+};
 
 /**  What is written in a tab. It may hold a secret: it has no `Debug`. */
 export type WrittenItem = WrittenItem_Serialize | WrittenItem_Deserialize;

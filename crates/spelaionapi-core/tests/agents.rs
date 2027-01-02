@@ -13,8 +13,9 @@ use std::time::Duration;
 use servers::*;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::agents::{
-    ACCESS_FILE, AUDIT_FILE, AgentLimits, Agents, Answered, Asked, Audit, BodyTold, Call, CallEnd,
-    ListRequests, Listing, Refusal, Refused, Stopped,
+    ACCESS_FILE, AUDIT_FILE, AgentLimits, Agents, AgentsIn, Answered, Asked, Audit, BodyTold, Call,
+    CallEnd, ForAgents, ListRequests, Listing, NotGiven, Refusal, Refused, Stopped, for_agents,
+    forget_access, give_access, take_access,
 };
 use spelaionapi_core::environments::{NotForAgent, NotSent, RequestOf, Unsent, Writing};
 use spelaionapi_core::folders::Folders;
@@ -947,6 +948,195 @@ async fn what_is_let_in_a_folder_is_never_of_another_one() {
     link_folder(&at("many/shop"), &at("another"));
     assert_eq!(person.ids().await, [""; 0]);
     unlink(&at("many/shop"));
+}
+
+/// The environments that each collection has for agents.
+fn given(all: &ForAgents) -> Vec<(&str, Vec<&str>)> {
+    let collections = all.places.iter().flat_map(|place| &place.collections);
+    let given = collections.map(|one| {
+        let given = one.given.iter().map(String::as_str);
+        (one.id.as_str(), given.collect())
+    });
+    given.collect()
+}
+
+#[tokio::test]
+async fn what_is_given_in_the_app_counts_at_the_next_call_and_so_does_taking_it_back() {
+    let server = echo().await;
+    let person = Person::new(&server);
+    let personal = person.personal();
+    std::fs::remove_file(personal.join(ACCESS_FILE)).unwrap();
+    let agents = person.agents();
+    let send = |request: String, environment: String| {
+        let agents = &agents;
+        async move {
+            let sent = agents.send(asked(&request, &environment), never()).await;
+            sent.map(|answer| answer.status)
+                .map_err(|refusal| *refusal.why)
+        }
+    };
+    let not_allowed = |result: Result<u16, Refused>| {
+        assert!(matches!(result, Err(Refused::NotAllowed)), "{result:?}");
+    };
+    let own = || send("shop/orders".into(), "dev".into());
+    // Nothing by default, and looking at it gives nothing.
+    assert_eq!(given(&for_agents(&personal).unwrap()), [("shop", vec![])]);
+    assert!(!personal.join(ACCESS_FILE).exists());
+    not_allowed(own().await);
+    give_access(&personal, "shop", "dev", false).unwrap();
+    give_access(&personal, "shop", "dev", false).unwrap();
+    let all = for_agents(&personal).unwrap();
+    assert_eq!(given(&all), [("shop", vec!["dev"])]);
+    assert_eq!(all.of_nothing, []);
+    assert_eq!(own().await.unwrap(), 200);
+    take_access(&personal, "shop", "dev").unwrap();
+    not_allowed(own().await);
+
+    // The same of a team, in an environment of its own and in one of the person's.
+    let team = person.team();
+    let says = "method = \"GET\"\nurl = \"{{base}}/team\"";
+    person.write_in(&team, "apis/shop/orders.toml", says);
+    let theirs = says_of_environment(&server, "");
+    person.write_in(&team, "environments/dev.toml", &theirs);
+    let folders = Folders::new(&personal);
+    let open = folders.open(&person.dir.path().join("repo")).unwrap();
+    let (shop, orders) = (open.id_of("shop"), open.id_of("shop/orders"));
+    let dev = open.id_of("dev");
+    let trusted = TrustedFolders::new(&personal);
+    trusted.trust(&trusted.review(&team).unwrap()).unwrap();
+    for (now, other) in [(dev.as_str(), "dev"), ("dev", dev.as_str())] {
+        give_access(&personal, &shop, now, false).unwrap();
+        let all = for_agents(&personal).unwrap();
+        assert_eq!(given(&all), [("shop", vec![]), (&shop, vec![now])]);
+        assert_eq!(send(orders.clone(), now.into()).await.unwrap(), 200);
+        not_allowed(send(orders.clone(), other.into()).await);
+        not_allowed(own().await);
+        take_access(&personal, &shop, now).unwrap();
+        not_allowed(send(orders.clone(), now.into()).await);
+    }
+
+    // However it is written, and more than once.
+    let written = |folder: &str| {
+        let folder = person.dir.path().join(folder);
+        format!(
+            "[[access]]\nfolder = '{}'\ncollection = \"shop\"\nenvironment = \"dev\"\n",
+            folder.display()
+        )
+    };
+    let gone = written("gone");
+    person.access(&format!(
+        "{}{gone}{}",
+        written("repo"),
+        written("repo/.spelaion")
+    ));
+    take_access(&personal, &shop, &dev).unwrap();
+    let all = for_agents(&personal).unwrap();
+    assert_eq!(given(&all), [("shop", vec![]), (&shop, vec![])]);
+    // One of a folder that is not open would count once it is: it is told, and can go.
+    let [entry] = &all.of_nothing[..] else {
+        panic!("{all:?}");
+    };
+    forget_access(&personal, entry).unwrap();
+    assert_eq!(for_agents(&personal).unwrap().of_nothing, []);
+}
+
+#[tokio::test]
+async fn a_guarded_environment_is_given_only_once_the_person_was_asked() {
+    let server = echo().await;
+    let person = Person::new(&server);
+    let personal = person.personal();
+    person.access("");
+    person.write(
+        "connection-types.toml",
+        "[types.careful]\nconfirm_execution = true",
+    );
+    for (id, more, agents, is_guarded) in [
+        ("plain", "env = \"dev\"\n", AgentsIn::Read, false),
+        ("prod", "env = \"prod\"\n", AgentsIn::Read, true),
+        ("careful", "env = \"careful\"\n", AgentsIn::AsksFirst, true),
+        // No file says what it is.
+        ("other", "env = \"nobody-knows\"\n", AgentsIn::Read, true),
+    ] {
+        let says = format!("{more}{}", says_of_environment(&server, ""));
+        person.write(&format!("environments/{id}.toml"), &says);
+        let all = for_agents(&personal).unwrap();
+        let environments = &all.places[0].environments;
+        let one = environments.iter().find(|one| one.id == id).unwrap();
+        assert_eq!((one.agents, one.is_guarded), (agents, is_guarded), "{id}");
+        let told = give_access(&personal, "shop", id, false);
+        assert_eq!(matches!(told, Err(NotGiven::Guarded)), is_guarded, "{id}");
+        let has = || given(&for_agents(&personal).unwrap())[0].1.contains(&id);
+        assert_eq!(has(), !is_guarded, "{id}");
+        give_access(&personal, "shop", id, true).unwrap();
+        assert!(has(), "{id}");
+        // It is there already: nothing is given.
+        give_access(&personal, "shop", id, false).unwrap();
+    }
+    person.write("environments/nowhere.toml", "");
+    person.write("environments/broken.toml", "x = ");
+    let all = for_agents(&personal).unwrap();
+    let agents = |id: &str| {
+        let mut all = all.places[0].environments.iter();
+        all.find(|one| one.id == id).unwrap().agents
+    };
+    assert_eq!(agents("nowhere"), AgentsIn::NoHosts);
+    assert_eq!(agents("broken"), AgentsIn::DoesNotLoad);
+    let told = give_access(&personal, "shop", "broken", true);
+    assert!(matches!(told, Err(NotGiven::NotThere)), "{told:?}");
+}
+
+/// Nor is a file that does not load touched.
+#[tokio::test]
+async fn nothing_is_given_of_what_is_not_there_nor_through_a_link_of_a_pull() {
+    let server = echo().await;
+    let person = Person::new(&server);
+    let personal = person.personal();
+    let at = |path: &str| person.dir.path().join(path);
+    let folders = Folders::new(&personal);
+    let make = |repository: &str| {
+        std::fs::create_dir_all(at(repository).join(".git")).unwrap();
+        let team = at(repository).join(".spelaion");
+        let says = "method = \"GET\"\nurl = \"{{base}}/x\"";
+        person.write_in(&team, "apis/shop/orders.toml", says);
+        let theirs = says_of_environment(&server, "");
+        person.write_in(&team, "environments/dev.toml", &theirs);
+        folders.open(&at(repository)).unwrap()
+    };
+    let (repo, other) = (make("repo"), make("other"));
+    let text = "# Mine.\n";
+    person.access(text);
+    let file = personal.join(ACCESS_FILE);
+    let before = std::fs::read_to_string(&file).unwrap();
+    for (collection, environment) in [
+        ("nothing".to_owned(), "dev".to_owned()),
+        ("shop".into(), "nothing".into()),
+        ("shop/orders".into(), "dev".into()),
+        ("../shop".into(), "dev".into()),
+        // One of the person's is not sent in a team's, nor one of a team in another's.
+        ("shop".into(), repo.id_of("dev")),
+        (repo.id_of("shop"), other.id_of("dev")),
+    ] {
+        let told = give_access(&personal, &collection, &environment, true);
+        let case = format!("{collection} in {environment}: {told:?}");
+        assert!(matches!(told, Err(NotGiven::NotThere)), "{case}");
+    }
+    let (linked, away) = (at("repo/.spelaion"), at("away"));
+    std::fs::rename(&linked, &away).unwrap();
+    link_folder(&linked, &at("other/.spelaion"));
+    let told = give_access(&personal, &repo.id_of("shop"), &repo.id_of("dev"), true);
+    assert!(matches!(told, Err(NotGiven::NotThere)), "{told:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+
+    person.access("[[access]]\ncollection = \"shop\"\nenvironment = \"dev\"\nwrites = true\n");
+    let before = std::fs::read_to_string(&file).unwrap();
+    assert!(for_agents(&personal).is_err());
+    for told in [
+        give_access(&personal, "shop", "dev", true),
+        take_access(&personal, "shop", "dev"),
+    ] {
+        assert!(matches!(told, Err(NotGiven::DoesNotLoad(_))), "{told:?}");
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
 }
 
 #[tokio::test]

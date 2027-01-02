@@ -210,6 +210,19 @@ pub struct Folders {
     personal: PathBuf,
 }
 
+/// Until what it gives is dropped, or the program ends, nobody else changes `file`, a file of the
+/// person's: of two at once, one would undo the other.
+pub(crate) fn lock_changes(file: &Path) -> io::Result<File> {
+    std::fs::create_dir_all(file.parent().unwrap_or(file))?;
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(file.with_extension("lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 /// What each of the open folders has.
 #[derive(Debug, Clone)]
 pub struct All<T> {
@@ -274,18 +287,7 @@ impl Folders {
 
     fn change(&self, work: impl FnOnce(&mut Vec<String>)) -> Result<(), FoldersError> {
         let file = self.personal.join(FILE);
-        let lock = || {
-            std::fs::create_dir_all(file.parent().unwrap_or(&file))?;
-            let lock = File::options()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(file.with_extension("lock"))?;
-            lock.lock()?;
-            Ok(lock)
-        };
-        // Until this ends, or the program does: of two at once, one would undo the other.
-        let _lock = lock().map_err(|source| FoldersError::Io {
+        let _lock = lock_changes(&file).map_err(|source| FoldersError::Io {
             file: file.clone(),
             source,
         })?;

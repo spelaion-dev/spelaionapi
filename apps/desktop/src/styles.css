@@ -1525,6 +1525,48 @@ summary:focus-visible {
   align-items: center;
   gap: var(--space-md);
 }
+/* What they may use. */
+.agents-access,
+.agents-place {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-width: 0;
+}
+.agents-access > .field-label,
+.agents-access p {
+  margin: 0;
+}
+.agents-place-name {
+  margin: var(--space-md) 0 0;
+  font-size: inherit;
+  font-weight: 600;
+}
+.agents-collection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.agents-collection > legend {
+  padding: 0 0 var(--space-sm);
+  overflow-wrap: anywhere;
+}
+.agents-environment {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.agents-written {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-md);
+}
 
 /* ---------------------------------------------------------------- tabs */
 .tab-strip[role="tablist"] {
